@@ -12,6 +12,9 @@ require('dotenv').config();
 class AIService {
   constructor() {
     this.provider = process.env.AI_PROVIDER || 'openai';
+    this.completionsModel = process.env.AI_MODEL_COMPLETIONS || 'gpt-4o-mini';
+    this.embeddingModel = process.env.AI_MODEL_EMBEDDING || 'text-embedding-3-small';
+    this.temperature = parseFloat(process.env.AI_TEMPERATURE || '0.7');
     this.monthlyUsage = 0;
     this.usageLimit = parseInt(process.env.AI_USAGE_LIMIT_MONTHLY || '100000', 10);
   }
@@ -71,10 +74,10 @@ class AIService {
       const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
       response = await openai.chat.completions.create({
-        model: options.model || 'gpt-4o-mini',
+        model: options.model || this.completionsModel,
         messages: [{ role: 'user', content: prompt }],
         response_format: { type: 'json_object' },
-        temperature: options.temperature || 0.7,
+        temperature: options.temperature ?? this.temperature,
         ...options
       });
 
@@ -139,9 +142,9 @@ class AIService {
     const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
     const response = await openai.chat.completions.create({
-      model: options.model || 'gpt-4o-mini',
+      model: options.model || this.completionsModel,
       messages: [{ role: 'user', content: prompt }],
-      temperature: options.temperature || 0.7,
+      temperature: options.temperature ?? this.temperature,
       max_tokens: options.max_tokens || 1000,
       ...options
     });
@@ -150,6 +153,69 @@ class AIService {
     this.monthlyUsage += response.usage?.total_tokens || 0;
 
     return response.choices[0].message.content;
+  }
+
+  /**
+   * Generate vector embeddings for an array of strings
+   * @param {string[]} inputs
+   * @param {object} options
+   * @returns {Promise<number[][]>}
+   */
+  async embed(inputs, options = {}) {
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      return [];
+    }
+
+    if (this.provider === 'ollama') {
+      return await this.ollamaEmbed(inputs, options);
+    }
+
+    return await this.openaiEmbed(inputs, options);
+  }
+
+  async openaiEmbed(inputs, options = {}) {
+    const OpenAI = require('openai');
+    if (!process.env.OPENAI_API_KEY) {
+      throw new Error('OPENAI_API_KEY is not set in environment variables');
+    }
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const model = options.model || this.embeddingModel;
+    const response = await openai.embeddings.create({
+      model,
+      input: inputs
+    });
+    const vectors = response.data.map((item) => item.embedding);
+    return vectors;
+  }
+
+  async ollamaEmbed(inputs, options = {}) {
+    let fetch;
+    try {
+      fetch = require('node-fetch');
+    } catch (e) {
+      fetch = global.fetch;
+    }
+    if (!fetch) {
+      throw new Error('No fetch implementation available for embeddings');
+    }
+
+    const ollamaUrl = process.env.OLLAMA_URL || 'http://localhost:11434';
+    const model = options.model || process.env.OLLAMA_EMBEDDING_MODEL || 'nomic-embed-text';
+
+    const results = [];
+    for (const text of inputs) {
+      const resp = await fetch(`${ollamaUrl}/api/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, prompt: text })
+      });
+      if (!resp.ok) {
+        throw new Error(`Ollama embeddings error: ${resp.statusText}`);
+      }
+      const data = await resp.json();
+      results.push(data.embedding);
+    }
+    return results;
   }
 
   /**

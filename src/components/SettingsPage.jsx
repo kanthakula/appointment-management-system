@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { useTheme } from '../contexts/ThemeContext'
 import { useAuth } from '../contexts/AuthContext'
+import RAGKnowledgeBase from './RAGKnowledgeBase'
 
 const SettingsPage = () => {
   const { theme, updateTheme } = useTheme()
@@ -188,6 +189,8 @@ const SettingsPage = () => {
       <h2 style={{ color: theme.primaryColor, marginBottom: '2rem' }}>
         Organization Settings
       </h2>
+
+      <RAGKnowledgeBase theme={theme} />
 
       {success && (
         <div style={{

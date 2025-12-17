@@ -25,6 +25,8 @@ const BookingPage = () => {
   const { timeslotId } = useParams()
   
   const [timeslot, setTimeslot] = useState(null)
+  const [ragInsights, setRagInsights] = useState([])
+  const [ragLoading, setRagLoading] = useState(false)
   const [formData, setFormData] = useState({
     fullName: '',
     email: '',
@@ -44,6 +46,12 @@ const BookingPage = () => {
       fetchTimeslotDetails()
     }
   }, [timeslotId])
+
+  useEffect(() => {
+    if (timeslot) {
+      fetchRagInsights(timeslot)
+    }
+  }, [timeslot?.id])
 
   const fetchTimeslotDetails = async () => {
     try {
@@ -92,6 +100,9 @@ const BookingPage = () => {
       if (data.matchingSlots && data.matchingSlots.length > 0 && data.intent.action === 'book') {
         const firstSlot = data.matchingSlots[0]
         setTimeslot(firstSlot)
+        setRagInsights(data.ragInsights || [])
+      } else if (data.ragInsights) {
+        setRagInsights(data.ragInsights)
       }
     } catch (err) {
       setNlResults({ error: 'Failed to process. Please try again.' })
@@ -102,7 +113,30 @@ const BookingPage = () => {
 
   const handleSelectRecommendedSlot = (slot) => {
     setTimeslot(slot)
+    fetchRagInsights(slot)
     window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const fetchRagInsights = async (slot) => {
+    if (!slot) return
+    try {
+      setRagLoading(true)
+      const dateStr = new Date(slot.date).toISOString().split('T')[0]
+      const query = `Visitor guidance for ${dateStr} at ${slot.start || 'the selected time'}. Summarize crowd levels, parking, food lines, and any special poojas or events.`
+      const res = await fetch('/api/rag/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, limit: 4 })
+      })
+      if (!res.ok) throw new Error('Failed to load RAG insights')
+      const data = await res.json()
+      setRagInsights(data.results || [])
+    } catch (err) {
+      console.error('RAG insights error:', err)
+      setRagInsights([])
+    } finally {
+      setRagLoading(false)
+    }
   }
 
   const handleSubmit = async (e) => {
@@ -154,6 +188,26 @@ const BookingPage = () => {
                   <Typography variant="body1"><strong>Date:</strong> {new Date(timeslot.date).toLocaleDateString()}</Typography>
                   <Typography variant="body1"><strong>Time:</strong> {timeslot.start} - {timeslot.end}</Typography>
                   <Typography variant="body1"><strong>Available Spots:</strong> {timeslot.remaining} of {timeslot.capacity}</Typography>
+                  <Paper sx={{ mt: 2, p: 2, backgroundColor: '#fff7ed', border: `1px solid ${theme.accentColor || '#f59e0b'}` }}>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 700, color: theme.accentColor || '#b45309', mb: 1 }}>
+                      RAG Insights for this time
+                    </Typography>
+                    {ragLoading ? (
+                      <Typography variant="body2" sx={{ color: '#6B7280' }}>Loading guidance…</Typography>
+                    ) : ragInsights && ragInsights.length > 0 ? (
+                      <ul style={{ margin: 0, paddingLeft: '1.1rem', color: '#6B7280' }}>
+                        {ragInsights.slice(0, 4).map((insight) => (
+                          <li key={insight.id} style={{ marginBottom: '4px' }}>
+                            {insight.content}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <Typography variant="body2" sx={{ color: '#6B7280' }}>
+                        No additional guidance yet. Ask with natural language to get suggestions.
+                      </Typography>
+                    )}
+                  </Paper>
                 </Paper>
               )}
 
@@ -308,6 +362,18 @@ const BookingPage = () => {
                           <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
                             {nlResults.message}
                           </Typography>
+                          {nlResults.ragInsights && nlResults.ragInsights.length > 0 && (
+                            <Box sx={{ mb: 1, backgroundColor: '#fff7ed', border: '1px solid #f59e0b', p: 1.5, borderRadius: 1 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 700, color: '#b45309', mb: 0.5 }}>
+                                Notes from temple guidance (RAG)
+                              </Typography>
+                              <ul style={{ margin: 0, paddingLeft: '1.1rem', color: '#6B7280' }}>
+                                {nlResults.ragInsights.slice(0, 3).map((insight) => (
+                                  <li key={insight.id}>{insight.content}</li>
+                                ))}
+                              </ul>
+                            </Box>
+                          )}
                           {nlResults.matchingSlots && nlResults.matchingSlots.length > 0 && (
                             <Stack spacing={1}>
                               {nlResults.matchingSlots.slice(0, 3).map((slot) => (

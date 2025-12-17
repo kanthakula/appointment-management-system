@@ -11,6 +11,7 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  extensions = [vector(map: "vector")]
 }
 
 model User {
@@ -150,5 +151,32 @@ model AuditLog {
   performedOn String?  // ID of the user who was affected (if applicable)
   createdAt DateTime @default(now())
   user      User?    @relation(fields: [performedBy], references: [id])
+}
+
+model RAGDocument {
+  id           String      @id @default(cuid())
+  title        String?
+  filename     String
+  originalName String
+  mimeType     String
+  size         Int
+  status       String      @default("processed") // processing, processed, failed
+  error        String?
+  uploadedBy   String?
+  uploadedAt   DateTime    @default(now())
+  chunks       RAGChunk[]
+}
+
+model RAGChunk {
+  id         String         @id @default(cuid())
+  document   RAGDocument    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+  content    String
+  chunkIndex Int
+  embedding  Unsupported("vector") @db.Vector(1536)
+  metadata   Json?
+  createdAt  DateTime       @default(now())
+
+  @@index([documentId])
 }
 

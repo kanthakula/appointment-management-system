@@ -67,6 +67,41 @@ const profilePicUpload = multer({
   }
 });
 
+// Configure multer for RAG knowledge-base uploads
+const ragStorage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, path.join(__dirname, 'public/uploads/rag/'));
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'rag-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
+
+const ragUpload = multer({
+  storage: ragStorage,
+  fileFilter: function (req, file, cb) {
+    const allowedMimes = [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'text/plain'
+    ];
+    if (allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('text/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported file type. Allowed: PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT'), false);
+    }
+  },
+  limits: {
+    fileSize: parseInt(process.env.RAG_MAX_FILE_BYTES || `${10 * 1024 * 1024}`, 10) // 10MB default
+  }
+});
+
 const app = express();
 
 // Middleware
@@ -106,6 +141,12 @@ app.use(cors({
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(cookieParser());
+
+// Ensure RAG upload directory exists
+const ragService = require('./utils/ragService');
+ragService.ensureDirExists(ragService.RAG_UPLOAD_DIR).catch((err) => {
+  console.error('Failed to ensure RAG upload directory', err);
+});
 
 // Direct logout page
 app.get('/logout', (req, res) => {
@@ -2460,6 +2501,8 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
   try {
     const { search, searchField, date, status } = req.query;
     
+    console.log('Fetching bookings with filters:', { search, searchField, date, status });
+    
     // Build where clause for filtering
     const whereClause = {};
     
@@ -2506,24 +2549,59 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
     }
     
     // Date filter (timezone-safe)
-    if (date) {
-      // Parse the date string to avoid timezone issues
-      const dateParts = date.split('-');
-      const year = parseInt(dateParts[0]);
-      const month = parseInt(dateParts[1]) - 1; // JavaScript months are 0-indexed
-      const day = parseInt(dateParts[2]);
-      const filterDate = new Date(year, month, day);
-      
-      // Create date range for the entire day
-      const startOfDay = new Date(year, month, day, 0, 0, 0, 0);
-      const endOfDay = new Date(year, month, day, 23, 59, 59, 999);
-      
-      whereClause.timeslot = {
-        date: {
-          gte: startOfDay,
-          lte: endOfDay
+    if (date && date.trim()) {
+      try {
+        let year, month, day;
+        
+        // Handle different date formats: yyyy-mm-dd or mm/dd/yyyy
+        if (date.includes('-')) {
+          // Format: yyyy-mm-dd
+          const dateParts = date.split('-');
+          if (dateParts.length === 3) {
+            year = parseInt(dateParts[0]);
+            month = parseInt(dateParts[1]) - 1; // JavaScript months are 0-indexed
+            day = parseInt(dateParts[2]);
+          } else {
+            throw new Error('Invalid date format');
+          }
+        } else if (date.includes('/')) {
+          // Format: mm/dd/yyyy
+          const dateParts = date.split('/');
+          if (dateParts.length === 3) {
+            month = parseInt(dateParts[0]) - 1; // JavaScript months are 0-indexed
+            day = parseInt(dateParts[1]);
+            year = parseInt(dateParts[2]);
+          } else {
+            throw new Error('Invalid date format');
+          }
+        } else {
+          throw new Error('Invalid date format');
         }
-      };
+        
+        // Validate parsed values
+        if (isNaN(year) || isNaN(month) || isNaN(day)) {
+          throw new Error('Invalid date values');
+        }
+        
+        // Create date range for the entire day
+        const startOfDay = new Date(year, month, day, 0, 0, 0, 0);
+        const endOfDay = new Date(year, month, day, 23, 59, 59, 999);
+        
+        // Ensure dates are valid
+        if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+          throw new Error('Invalid date range');
+        }
+        
+        whereClause.timeslot = {
+          date: {
+            gte: startOfDay,
+            lte: endOfDay
+          }
+        };
+      } catch (dateError) {
+        console.error('Error parsing date filter:', dateError);
+        // Continue without date filter if parsing fails
+      }
     }
     
     // Status filter (checked-in status)
@@ -2534,6 +2612,15 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
         whereClause.checkedIn = false;
       }
     }
+    
+    // Convert Date objects to ISO strings for logging
+    const logWhereClause = JSON.parse(JSON.stringify(whereClause, (key, value) => {
+      if (value instanceof Date) {
+        return value.toISOString();
+      }
+      return value;
+    }));
+    console.log('Prisma where clause:', JSON.stringify(logWhereClause, null, 2));
     
     const bookings = await prisma.registration.findMany({
       where: whereClause,
@@ -2550,10 +2637,12 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
       orderBy: { createdAt: 'desc' }
     });
     
+    console.log(`Successfully fetched ${bookings.length} bookings`);
     res.json(bookings);
   } catch (error) {
     console.error('Error fetching bookings:', error);
-    res.status(500).json({ error: 'Failed to load bookings' });
+    console.error('Error stack:', error.stack);
+    res.status(500).json({ error: 'Failed to load bookings: ' + (error.message || 'Unknown error') });
   }
 });
 
@@ -3070,6 +3159,67 @@ app.post('/api/admin/trigger-auto-archive', authMiddleware, adminOrSuperAdminOnl
 
 const aiService = require('./utils/aiService');
 
+// ============================================
+// RAG / KNOWLEDGE BASE ENDPOINTS
+// ============================================
+
+app.post('/api/admin/rag/upload', authMiddleware, adminOnly, ragUpload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No file uploaded' });
+    }
+    const result = await ragService.ingestDocument(req.file, { uploadedBy: req.user?.id });
+    res.json({ success: true, documentId: result.id, chunks: result.chunks });
+  } catch (error) {
+    console.error('RAG upload error:', error);
+    res.status(500).json({ error: error.message || 'Failed to process document' });
+  }
+});
+
+app.get('/api/admin/rag/documents', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const docs = await ragService.listDocuments();
+    res.json({ documents: docs });
+  } catch (error) {
+    console.error('RAG list error:', error);
+    res.status(500).json({ error: 'Failed to fetch documents' });
+  }
+});
+
+app.delete('/api/admin/rag/documents/:id', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    await ragService.deleteDocument(req.params.id);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('RAG delete error:', error);
+    res.status(500).json({ error: 'Failed to delete document' });
+  }
+});
+
+app.post('/api/admin/rag/documents/:id/reprocess', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const result = await ragService.reprocessDocument(req.params.id);
+    res.json({ success: true, documentId: result.id, chunks: result.chunks });
+  } catch (error) {
+    console.error('RAG reprocess error:', error);
+    res.status(500).json({ error: error.message || 'Failed to reprocess document' });
+  }
+});
+
+app.post('/api/rag/query', async (req, res) => {
+  try {
+    const { query, limit } = req.body || {};
+    if (!query || !query.trim()) {
+      return res.status(400).json({ error: 'Query is required' });
+    }
+    const results = await ragService.queryRAG({ query, limit: limit || 5 });
+    res.json({ results });
+  } catch (error) {
+    console.error('RAG query error:', error);
+    res.status(500).json({ error: 'Failed to fetch RAG insights' });
+  }
+});
+
 // Smart Slot Recommendations
 // GET /api/slots/recommendations?email=user@example.com
 app.get('/api/slots/recommendations', async (req, res) => {
@@ -3349,6 +3499,19 @@ Respond in JSON format only.`;
         take: 10
       });
 
+      // Retrieve contextual RAG insights for the request
+      let ragInsights = [];
+      try {
+        const primarySlot = matchingSlots[0];
+        const queryForRAG = primarySlot
+          ? `Visitor guidance and notes for ${primarySlot.start || 'this time'} on ${primarySlot.date?.toISOString?.().split('T')[0] || intent.date || 'upcoming date'}. Include crowd levels, parking, food line expectations, and special poojas or events.`
+          : `Visitor guidance for ${intent.date || 'upcoming visit'} around ${intent.time || 'available time'}. Include crowd levels, parking, food lines, and special poojas/events.`;
+        ragInsights = await ragService.queryRAG({ query: queryForRAG, limit: 4 });
+      } catch (ragErr) {
+        console.error('RAG enrichment for natural language booking failed:', ragErr.message);
+        ragInsights = [];
+      }
+
       // Generate friendly response using ACTUAL slot dates, not intent date
       let responseMessage = `Found ${matchingSlots.length} available slot(s)`;
       
@@ -3413,7 +3576,8 @@ Respond in JSON format only.`;
         intent,
         matchingSlots,
         message: responseMessage,
-        canBook: matchingSlots.length > 0
+        canBook: matchingSlots.length > 0,
+        ragInsights
       });
     }
 
