@@ -24,9 +24,12 @@ const BookingsManagement = () => {
 
   const fetchBookings = async () => {
     try {
+      setLoading(true)
+      setError('') // Clear any previous errors
+      
       // Build query parameters
       const params = new URLSearchParams()
-      if (searchTerm.trim()) {
+      if (searchTerm && searchTerm.trim()) {
         params.append('search', searchTerm.trim())
         params.append('searchField', searchField)
       }
@@ -44,11 +47,15 @@ const BookingsManagement = () => {
       if (response.ok) {
         const bookingsData = await response.json()
         setBookings(bookingsData)
+        setError('') // Clear error on success
       } else {
-        setError('Failed to load bookings')
+        const errorData = await response.json().catch(() => ({ error: 'Failed to load bookings' }))
+        setError(errorData.error || 'Failed to load bookings')
+        console.error('Failed to load bookings:', response.status, errorData)
       }
     } catch (err) {
-      setError('Network error')
+      console.error('Error fetching bookings:', err)
+      setError('Network error: ' + (err.message || 'Unable to connect to server'))
     } finally {
       setLoading(false)
     }
