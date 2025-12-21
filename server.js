@@ -3208,11 +3208,15 @@ app.post('/api/admin/rag/documents/:id/reprocess', authMiddleware, adminOnly, as
 
 app.post('/api/rag/query', async (req, res) => {
   try {
-    const { query, limit } = req.body || {};
+    const { query, limit, context } = req.body || {};
     if (!query || !query.trim()) {
       return res.status(400).json({ error: 'Query is required' });
     }
-    const results = await ragService.queryRAG({ query, limit: limit || 5 });
+    const results = await ragService.queryRAG({ 
+      query, 
+      limit: limit || 5,
+      context: context || {}
+    });
     res.json({ results });
   } catch (error) {
     console.error('RAG query error:', error);
@@ -3385,37 +3389,126 @@ app.post('/api/booking/natural-language', async (req, res) => {
     const currentYear = today.getFullYear();
     const currentMonth = today.getMonth() + 1; // 1-12
 
-    const prompt = `Extract booking intent from this user message: "${message}"
+    const prompt = `You are a booking intent parser. Analyze this user message: "${message}"
 
 Today's date: ${todayStr} (${today.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })})
+Today is: ${today.toLocaleDateString('en-US', { weekday: 'long' })}
 Current year: ${currentYear}, Current month: ${currentMonth}
 
+FIRST: Determine if this is a BOOKING query or an INFORMATIONAL query.
+
+INFORMATIONAL queries are questions about:
+- General topics (e.g., "data cleaning", "what is", "tell me about", "explain")
+- Temple information, events, procedures
+- Non-booking related questions
+- If the message does NOT mention booking, slots, appointments, dates, times, or scheduling → it's INFORMATIONAL
+
+BOOKING queries mention:
+- Booking, slots, appointments, scheduling
+- Dates, times, days of week
+- "Book me", "find slots", "appointments", "schedule"
+
 Return JSON with:
-- action: "book" | "cancel" | "find" | "modify" | "check"
-- date: actual date in YYYY-MM-DD format. IMPORTANT: If user mentions a specific date like "November 3rd", "Nov 3", "3rd November", use the CURRENT YEAR (${currentYear}) unless they specify otherwise. 
-  Examples:
-  - "November 3rd" → "${currentYear}-11-03" (if current month is November or later, otherwise next year)
-  - "November 3" → "${currentYear}-11-03"
-  - "Nov 3rd" → "${currentYear}-11-03"
-  - If user says "tomorrow", calculate tomorrow's date
-  - If "next sunday", calculate next Sunday's date
-  - If "this weekend", use next Saturday
-- time: preferred time as "morning" (before 12:00), "afternoon" (12:00-17:00), "evening" (after 17:00), or specific time like "14:00" if mentioned. If user says "best time" or "best slot", set to null (no time preference).
+- action: 
+  * "info" - if this is an informational query (NOT about booking)
+  * "book" - if user wants to book a slot
+  * "cancel" - if user wants to cancel
+  * "find" - if user wants to find/search slots
+  * "modify" - if user wants to modify booking
+  * "check" - if user wants to check status
+
+- date: (only for booking queries)
+  * If user mentions ONLY a day name (Saturday, Sunday, etc.) → return lowercase day name: "saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"
+  * If user mentions a specific date like "November 3rd" → return YYYY-MM-DD format: "${currentYear}-11-03"
+  * If user says "tomorrow" → calculate tomorrow's date: YYYY-MM-DD
+  * If user says "next [day]" → calculate next occurrence of that day: YYYY-MM-DD
+  * If user says "this [day]" → calculate this week's occurrence: YYYY-MM-DD
+  * For "info" action, set date to null
+
+- time: (only for booking queries)
+  * "morning" | "afternoon" | "evening" | specific time like "14:00" | null
+  * For "info" action, set time to null
+
 - partySize: number if mentioned, otherwise null
-- urgency: "high" | "medium" | "low" based on language used
+- urgency: "high" | "medium" | "low"
 
-Examples:
-- "Book me for next Sunday afternoon for 3 people" → {"action": "book", "date": "2025-11-09", "time": "afternoon", "partySize": 3, "urgency": "medium"}
-- "book me the best time based on available slot on November 3rd" → {"action": "book", "date": "${currentYear}-11-03", "time": null, "partySize": null, "urgency": "medium"}
-- "Find me slots on November 3" → {"action": "find", "date": "${currentYear}-11-03", "time": null, "partySize": null, "urgency": "medium"}
-- "I need to cancel my booking" → {"action": "cancel", "date": null, "time": null, "partySize": null, "urgency": "high"}
-- "Find me slots tomorrow morning" → {"action": "find", "date": "2025-11-03", "time": "morning", "partySize": null, "urgency": "medium"}
+EXAMPLES:
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "data cleaning"
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "what is data cleaning"
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "tell me about temple events"
+{"action": "find", "date": "saturday", "time": null, "partySize": null, "urgency": "medium"}  // for "best slots on Saturday"
+{"action": "find", "date": "saturday", "time": null, "partySize": null, "urgency": "medium"}  // for "slots on saturday"
+{"action": "book", "date": "2025-12-22", "time": "afternoon", "partySize": 3, "urgency": "medium"}  // for "next Sunday afternoon for 3 people"
+{"action": "find", "date": "${currentYear}-11-03", "time": null, "partySize": null, "urgency": "medium"}  // for "November 3rd"
 
-CRITICAL: For dates like "November 3rd" or "Nov 3", use year ${currentYear} if the date hasn't passed yet this year, otherwise use ${currentYear + 1}.
+CRITICAL: 
+- If the message is about general information (like "data cleaning", "what is", "explain"), set action to "info"
+- For "best slots on Saturday", the date field MUST be "saturday" (lowercase day name)
 
-Respond in JSON format only.`;
+Respond ONLY with valid JSON, no other text.`;
 
-    const intent = await aiService.generateJSON(prompt, { model: 'gpt-4o-mini' });
+    const intent = await aiService.generateJSON(prompt, { 
+      model: 'gpt-4o-mini',
+      temperature: 0.1  // Lower temperature for more consistent parsing
+    });
+    
+    // Debug logging to see what AI parsed
+    console.log('=== Natural Language Parsing ===');
+    console.log('User message:', message);
+    console.log('Parsed intent:', JSON.stringify(intent, null, 2));
+    console.log('================================');
+
+    // Handle informational queries - query RAG directly
+    if (intent.action === 'info') {
+      try {
+        // Query RAG for informational content
+        const ragResults = await ragService.queryRAG({ 
+          query: message,
+          limit: 5,
+          context: {} // No specific date/time context for info queries
+        });
+
+        // Use LLM to synthesize and format the RAG results
+        let formattedResponse = '';
+        if (ragResults && ragResults.length > 0) {
+          const ragContent = ragResults.map((r, idx) => `${idx + 1}. ${r.content}`).join('\n\n');
+          
+          const synthesisPrompt = `The user asked: "${message}"
+
+Here is relevant information from the knowledge base:
+${ragContent}
+
+Synthesize this information into a clear, helpful response. If the information is relevant to the user's question, present it in a well-formatted way. If not relevant, say "I couldn't find specific information about this topic in the knowledge base."
+
+Response:`;
+
+          formattedResponse = await aiService.generate(synthesisPrompt, {
+            model: 'gpt-4o-mini',
+            temperature: 0.3,
+            max_tokens: 500
+          });
+        } else {
+          formattedResponse = "I couldn't find specific information about this topic in the knowledge base. Please try asking about temple timings, events, crowd levels, parking, or special poojas.";
+        }
+
+        return res.json({
+          intent,
+          isInformational: true,
+          ragInsights: ragResults || [],
+          response: formattedResponse,
+          message: formattedResponse
+        });
+      } catch (ragErr) {
+        console.error('RAG query error for informational query:', ragErr);
+        return res.json({
+          intent,
+          isInformational: true,
+          ragInsights: [],
+          response: "I couldn't retrieve information from the knowledge base. Please try asking about temple timings, events, or special poojas.",
+          message: "I couldn't retrieve information from the knowledge base. Please try asking about temple timings, events, or special poojas."
+        });
+      }
+    }
 
     // Handle different actions
     if (intent.action === 'cancel' && email) {
@@ -3455,18 +3548,33 @@ Respond in JSON format only.`;
     if (intent.action === 'find' || intent.action === 'book') {
       // Build date filter
       let dateFilter = {};
+      const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      
       if (intent.date) {
-        // Parse the date string (YYYY-MM-DD format)
-        const [year, month, day] = intent.date.split('-').map(Number);
-        const startOfDay = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
-        const endOfDay = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
-        
-        dateFilter = {
-          date: {
-            gte: startOfDay,
-            lte: endOfDay
-          }
-        };
+        // Check if intent.date is a day name (e.g., "saturday", "monday")
+        const dayNameLower = intent.date.toLowerCase();
+        if (dayNames.includes(dayNameLower)) {
+          // Filter by day of week - get all future slots matching this day
+          // We'll filter in JavaScript after fetching, or use a more complex query
+          dateFilter = { date: { gte: new Date() } };
+          // Store day of week for post-filtering
+          intent.dayOfWeek = dayNameLower;
+        } else if (intent.date.match(/^\d{4}-\d{2}-\d{2}$/)) {
+          // Parse the date string (YYYY-MM-DD format)
+          const [year, month, day] = intent.date.split('-').map(Number);
+          const startOfDay = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+          const endOfDay = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+          
+          dateFilter = {
+            date: {
+              gte: startOfDay,
+              lte: endOfDay
+            }
+          };
+        } else {
+          // Invalid date format, default to future dates
+          dateFilter = { date: { gte: new Date() } };
+        }
       } else {
         dateFilter = { date: { gte: new Date() } };
       }
@@ -3487,7 +3595,7 @@ Respond in JSON format only.`;
       }
 
       // Find matching slots
-      const matchingSlots = await prisma.timeslot.findMany({
+      let matchingSlots = await prisma.timeslot.findMany({
         where: {
           published: true,
           archived: false,
@@ -3496,17 +3604,73 @@ Respond in JSON format only.`;
           ...timeFilter
         },
         orderBy: { date: 'asc' },
-        take: 10
+        take: 50 // Get more slots if filtering by day of week
       });
+
+      // If filtering by day of week, filter the results
+      if (intent.dayOfWeek) {
+        const targetDayIndex = dayNames.indexOf(intent.dayOfWeek);
+        matchingSlots = matchingSlots.filter(slot => {
+          const slotDate = slot.date instanceof Date ? slot.date : new Date(slot.date);
+          const slotDayIndex = slotDate.getDay(); // 0 = Sunday, 6 = Saturday
+          return slotDayIndex === targetDayIndex;
+        }).slice(0, 10); // Limit to top 10 after filtering
+      }
 
       // Retrieve contextual RAG insights for the request
       let ragInsights = [];
       try {
         const primarySlot = matchingSlots[0];
-        const queryForRAG = primarySlot
-          ? `Visitor guidance and notes for ${primarySlot.start || 'this time'} on ${primarySlot.date?.toISOString?.().split('T')[0] || intent.date || 'upcoming date'}. Include crowd levels, parking, food line expectations, and special poojas or events.`
-          : `Visitor guidance for ${intent.date || 'upcoming visit'} around ${intent.time || 'available time'}. Include crowd levels, parking, food lines, and special poojas/events.`;
-        ragInsights = await ragService.queryRAG({ query: queryForRAG, limit: 4 });
+        
+        // Build context-aware RAG query based on user's actual request
+        let queryForRAG = '';
+        let ragContext = {};
+        
+        if (primarySlot) {
+          const slotDate = primarySlot.date instanceof Date 
+            ? primarySlot.date 
+            : new Date(primarySlot.date);
+          const dateStr = slotDate.toISOString().split('T')[0];
+          const dayOfWeek = slotDate.toLocaleDateString('en-US', { weekday: 'long' });
+          const timeStr = primarySlot.start || '';
+          
+          // Build specific query based on actual slot
+          queryForRAG = `Information about ${dayOfWeek} ${dateStr} at ${timeStr}. Crowd levels, parking availability, food service lines, special poojas or events on this specific date and time.`;
+          
+          ragContext = {
+            date: dateStr,
+            time: timeStr,
+            dayOfWeek: dayOfWeek,
+            slotTime: timeStr
+          };
+        } else if (intent.date || intent.time) {
+          // Build query from intent if no slots found yet
+          let dayOfWeek = null;
+          if (intent.dayOfWeek) {
+            // Use the day of week directly if it was specified
+            dayOfWeek = intent.dayOfWeek.charAt(0).toUpperCase() + intent.dayOfWeek.slice(1);
+          } else if (intent.date && intent.date.match(/^\d{4}-\d{2}-\d{2}$/)) {
+            // Parse date to get day of week
+            dayOfWeek = new Date(intent.date).toLocaleDateString('en-US', { weekday: 'long' });
+          }
+          
+          queryForRAG = `Visitor guidance for ${intent.dayOfWeek ? intent.dayOfWeek : (intent.date || 'upcoming date')} ${intent.time ? `around ${intent.time}` : ''}. Crowd levels, parking, food lines, special poojas or events.`;
+          
+          ragContext = {
+            date: intent.date && intent.date.match(/^\d{4}-\d{2}-\d{2}$/) ? intent.date : null,
+            time: intent.time,
+            dayOfWeek: dayOfWeek
+          };
+        } else {
+          // Generic query if no specific context
+          queryForRAG = `General visitor guidance: crowd levels, parking, food service, special poojas or events.`;
+        }
+        
+        ragInsights = await ragService.queryRAG({ 
+          query: queryForRAG, 
+          limit: 4,
+          context: ragContext
+        });
       } catch (ragErr) {
         console.error('RAG enrichment for natural language booking failed:', ragErr.message);
         ragInsights = [];

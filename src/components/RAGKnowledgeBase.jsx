@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { Tooltip } from '@mui/material'
+import { useAuth } from '../contexts/AuthContext'
 
 const RAGKnowledgeBase = ({ theme }) => {
+  const { isAuthenticated, isAdmin } = useAuth()
   const [documents, setDocuments] = useState([])
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -9,10 +11,30 @@ const RAGKnowledgeBase = ({ theme }) => {
   const [success, setSuccess] = useState('')
 
   const fetchDocuments = async () => {
+    if (!isAuthenticated || !isAdmin) {
+      setError('Please log in as an administrator to access RAG documents')
+      return
+    }
     try {
       setLoading(true)
-      const res = await fetch('/api/admin/rag/documents', { credentials: 'include' })
-      if (!res.ok) throw new Error('Failed to load documents')
+      setError('')
+      const res = await fetch('/api/admin/rag/documents', { 
+        credentials: 'include',
+        headers: {
+          'Accept': 'application/json'
+        }
+      })
+      if (res.status === 401) {
+        setError('Session expired. Please log in again.')
+        setTimeout(() => {
+          window.location.href = '/login'
+        }, 2000)
+        return
+      }
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: 'Failed to load documents' }))
+        throw new Error(errorData.error || 'Failed to load documents')
+      }
       const data = await res.json()
       setDocuments(data.documents || [])
     } catch (err) {
@@ -23,12 +45,21 @@ const RAGKnowledgeBase = ({ theme }) => {
   }
 
   useEffect(() => {
-    fetchDocuments()
-  }, [])
+    if (isAuthenticated && isAdmin) {
+      fetchDocuments()
+    }
+  }, [isAuthenticated, isAdmin])
 
   const handleUpload = async (e) => {
     const file = e.target.files?.[0]
     if (!file) return
+    
+    if (!isAuthenticated || !isAdmin) {
+      setError('Please log in as an administrator to upload documents')
+      e.target.value = ''
+      return
+    }
+    
     setUploading(true)
     setError('')
     setSuccess('')
@@ -39,14 +70,30 @@ const RAGKnowledgeBase = ({ theme }) => {
         method: 'POST',
         body: formData,
         credentials: 'include'
+        // Note: Do NOT set Content-Type header - browser will set it with boundary
       })
+      
+      if (res.status === 401) {
+        setError('Session expired. Please log in again.')
+        setTimeout(() => {
+          window.location.href = '/login'
+        }, 2000)
+        return
+      }
+      
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Upload failed')
-      setSuccess('Document uploaded and indexed')
+      if (!res.ok) {
+        // Provide user-friendly error messages
+        if (data.error && data.error.includes('token')) {
+          throw new Error('Your session has expired. Please log out and log back in, then try uploading again.')
+        }
+        throw new Error(data.error || 'Upload failed')
+      }
+      setSuccess('Document uploaded and indexed successfully!')
       setTimeout(() => setSuccess(''), 3000)
       fetchDocuments()
     } catch (err) {
-      setError(err.message || 'Upload failed')
+      setError(err.message || 'Upload failed. Please ensure you are logged in and try again.')
     } finally {
       setUploading(false)
       e.target.value = ''
@@ -58,9 +105,22 @@ const RAGKnowledgeBase = ({ theme }) => {
     try {
       const res = await fetch(`/api/admin/rag/documents/${id}`, {
         method: 'DELETE',
-        credentials: 'include'
+        credentials: 'include',
+        headers: {
+          'Accept': 'application/json'
+        }
       })
-      if (!res.ok) throw new Error('Delete failed')
+      if (res.status === 401) {
+        setError('Session expired. Please log in again.')
+        setTimeout(() => {
+          window.location.href = '/login'
+        }, 2000)
+        return
+      }
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: 'Delete failed' }))
+        throw new Error(errorData.error || 'Delete failed')
+      }
       fetchDocuments()
     } catch (err) {
       setError(err.message || 'Delete failed')
@@ -71,8 +131,19 @@ const RAGKnowledgeBase = ({ theme }) => {
     try {
       const res = await fetch(`/api/admin/rag/documents/${id}/reprocess`, {
         method: 'POST',
-        credentials: 'include'
+        credentials: 'include',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        }
       })
+      if (res.status === 401) {
+        setError('Session expired. Please log in again.')
+        setTimeout(() => {
+          window.location.href = '/login'
+        }, 2000)
+        return
+      }
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Reprocess failed')
       setSuccess('Reprocessed successfully')
@@ -119,8 +190,18 @@ const RAGKnowledgeBase = ({ theme }) => {
           color: '#DC2626',
           padding: '0.75rem',
           borderRadius: '6px',
-          marginBottom: '0.75rem'
-        }}>{error}</div>
+          marginBottom: '0.75rem',
+          border: '1px solid #DC2626'
+        }}>
+          <strong>Error:</strong> {error}
+          {error.includes('session') || error.includes('token') || error.includes('log') ? (
+            <div style={{ marginTop: '0.5rem', fontSize: '0.9rem' }}>
+              <a href="/login" style={{ color: '#DC2626', textDecoration: 'underline' }}>
+                Click here to log in again
+              </a>
+            </div>
+          ) : null}
+        </div>
       )}
       {success && (
         <div style={{

@@ -5,7 +5,8 @@
 // Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
@@ -173,7 +174,7 @@ model RAGChunk {
   documentId String
   content    String
   chunkIndex Int
-  embedding  Unsupported("vector") @db.Vector(1536)
+  embedding  Unsupported("vector(1536)")
   metadata   Json?
   createdAt  DateTime       @default(now())
 

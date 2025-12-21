@@ -350,16 +350,130 @@ const HomePage = () => {
 
                 {nlResults && (
                   <Alert 
-                    severity={nlResults.error ? 'error' : 'success'}
+                    severity={nlResults.error ? 'error' : (nlResults.isInformational ? 'info' : 'success')}
                     sx={{ mt: 1 }}
                   >
                     {nlResults.error ? (
                       <Typography variant="body2">{nlResults.error}</Typography>
+                    ) : nlResults.isInformational ? (
+                      // Informational query response
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 600, mb: 1, color: '#1F2937' }}>
+                          {nlResults.response || nlResults.message}
+                        </Typography>
+                        
+                        {/* RAG Insights Section for informational queries */}
+                        {nlResults.ragInsights && nlResults.ragInsights.length > 0 && (
+                          <Paper
+                            sx={{
+                              p: 2,
+                              mt: 2,
+                              backgroundColor: '#FFF7ED',
+                              border: `1px solid ${theme.accentColor || '#F59E0B'}`,
+                              borderRadius: 1
+                            }}
+                          >
+                            <Typography 
+                              variant="subtitle2" 
+                              sx={{ 
+                                fontWeight: 700, 
+                                color: theme.accentColor || '#B45309', 
+                                mb: 1,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 0.5
+                              }}
+                            >
+                              <AutoAwesome sx={{ fontSize: 18 }} />
+                              Source Information from Knowledge Base
+                            </Typography>
+                            <Stack spacing={0.5}>
+                              {nlResults.ragInsights.slice(0, 5).map((insight, idx) => (
+                                <Typography
+                                  key={idx}
+                                  variant="body2"
+                                  sx={{
+                                    color: '#6B7280',
+                                    fontSize: '0.875rem',
+                                    lineHeight: 1.5,
+                                    pl: 1.5,
+                                    position: 'relative',
+                                    '&:before': {
+                                      content: '"•"',
+                                      position: 'absolute',
+                                      left: 0,
+                                      color: theme.accentColor || '#F59E0B',
+                                      fontWeight: 'bold'
+                                    }
+                                  }}
+                                >
+                                  {insight.content}
+                                </Typography>
+                              ))}
+                            </Stack>
+                          </Paper>
+                        )}
+                      </Box>
                     ) : (
+                      // Booking query response
                       <Box>
                         <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
                           {nlResults.message}
                         </Typography>
+                        
+                        {/* RAG Insights Section */}
+                        {nlResults.ragInsights && nlResults.ragInsights.length > 0 && (
+                          <Paper
+                            sx={{
+                              p: 2,
+                              mt: 2,
+                              mb: 2,
+                              backgroundColor: '#FFF7ED',
+                              border: `1px solid ${theme.accentColor || '#F59E0B'}`,
+                              borderRadius: 1
+                            }}
+                          >
+                            <Typography 
+                              variant="subtitle2" 
+                              sx={{ 
+                                fontWeight: 700, 
+                                color: theme.accentColor || '#B45309', 
+                                mb: 1,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 0.5
+                              }}
+                            >
+                              <AutoAwesome sx={{ fontSize: 18 }} />
+                              Insights from Knowledge Base
+                            </Typography>
+                            <Stack spacing={0.5}>
+                              {nlResults.ragInsights.slice(0, 3).map((insight, idx) => (
+                                <Typography
+                                  key={idx}
+                                  variant="body2"
+                                  sx={{
+                                    color: '#6B7280',
+                                    fontSize: '0.875rem',
+                                    lineHeight: 1.5,
+                                    pl: 1.5,
+                                    position: 'relative',
+                                    '&:before': {
+                                      content: '"•"',
+                                      position: 'absolute',
+                                      left: 0,
+                                      color: theme.accentColor || '#F59E0B',
+                                      fontWeight: 'bold'
+                                    }
+                                  }}
+                                >
+                                  {insight.content}
+                                </Typography>
+                              ))}
+                            </Stack>
+                          </Paper>
+                        )}
+
                         {nlResults.matchingSlots && nlResults.matchingSlots.length > 0 && (
                           <Box>
                             <Typography variant="caption" sx={{ display: 'block', mb: 1 }}>

@@ -121,18 +121,36 @@ const BookingPage = () => {
     if (!slot) return
     try {
       setRagLoading(true)
-      const dateStr = new Date(slot.date).toISOString().split('T')[0]
-      const query = `Visitor guidance for ${dateStr} at ${slot.start || 'the selected time'}. Summarize crowd levels, parking, food lines, and any special poojas or events.`
+      const slotDate = slot.date instanceof Date ? slot.date : new Date(slot.date)
+      const dateStr = slotDate.toISOString().split('T')[0]
+      const dayOfWeek = slotDate.toLocaleDateString('en-US', { weekday: 'long' })
+      const timeStr = slot.start || ''
+      
+      // Build context-aware query
+      const query = `Information about ${dayOfWeek} ${dateStr} at ${timeStr}. Crowd levels, parking availability, food service lines, special poojas or events on this specific date and time.`
+      
+      // Pass context for intelligent filtering
+      const context = {
+        date: dateStr,
+        time: timeStr,
+        dayOfWeek: dayOfWeek,
+        slotTime: timeStr
+      }
+      
       const res = await fetch('/api/rag/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, limit: 4 })
+        body: JSON.stringify({ query, limit: 4, context })
       })
-      if (!res.ok) throw new Error('Failed to load RAG insights')
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: 'Failed to load RAG insights' }))
+        throw new Error(errorData.error || 'Failed to load RAG insights')
+      }
       const data = await res.json()
       setRagInsights(data.results || [])
     } catch (err) {
       console.error('RAG insights error:', err)
+      // Don't show error to user if RAG is just unavailable - it's optional
       setRagInsights([])
     } finally {
       setRagLoading(false)
