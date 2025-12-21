@@ -183,6 +183,13 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
       })
 
       if (response.ok) {
+        const result = await response.json()
+        
+        // If slot was copied (archived slot with bookings/waitlist), show success message
+        if (result.isCopy && result.message) {
+          alert(result.message)
+        }
+        
         // Keep the same date for convenience, reset other fields
         const currentDate = formData.date
         setFormData({
@@ -326,6 +333,11 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
     if (statusFilter !== 'all') {
       if (statusFilter === 'published' && (!timeslot.published || timeslot.archived)) return false
       if (statusFilter === 'draft' && (timeslot.published || timeslot.archived)) return false
+      if (statusFilter === 'waitlist') {
+        // Show only slots that have waitlist entries
+        const waitlistCount = timeslot.waitlist?.count || 0;
+        if (waitlistCount === 0) return false
+      }
       if (statusFilter === 'auto-archive') {
         // Show unpublished slots that are past their date
         if (timeslot.published || timeslot.archived) return false
@@ -634,6 +646,7 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
                     <option value="all">All Slots</option>
                     <option value="published">Published</option>
                     <option value="draft">Draft</option>
+                    <option value="waitlist">Has Waitlist</option>
                     <option value="auto-archive">Will Auto-Archive</option>
                     <option value="archived">All Archived</option>
                     <option value="auto-archived">Auto-Archived</option>
@@ -1096,11 +1109,19 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
                     display: 'inline-block', 
                     marginRight: '1rem',
                     padding: '0.25rem 0.5rem',
-                    backgroundColor: '#0EA5E9',
+                    backgroundColor: statusFilter === 'waitlist' ? '#DC2626' : '#0EA5E9',
                     color: 'white',
                     borderRadius: '4px'
                   }}>
-                    📊 Status: {statusFilter === 'published' ? 'Published' : statusFilter === 'draft' ? 'Draft' : statusFilter === 'archived' ? 'All Archived' : statusFilter === 'auto-archived' ? 'Auto-Archived' : statusFilter === 'admin-archived' ? 'Admin Archived' : 'Will Auto-Archive'}
+                    📊 Status: {
+                      statusFilter === 'published' ? 'Published' : 
+                      statusFilter === 'draft' ? 'Draft' : 
+                      statusFilter === 'waitlist' ? 'Has Waitlist' :
+                      statusFilter === 'archived' ? 'All Archived' : 
+                      statusFilter === 'auto-archived' ? 'Auto-Archived' : 
+                      statusFilter === 'admin-archived' ? 'Admin Archived' : 
+                      'Will Auto-Archive'
+                    }
                   </span>
                 )}
               </div>
@@ -1116,6 +1137,7 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
               <th style={thStyles}>Capacity</th>
               <th style={thStyles}>Remaining</th>
               <th style={thStyles}>Bookings</th>
+              <th style={thStyles}>Waitlist</th>
               <th style={thStyles}>Checked In</th>
               <th style={thStyles}>Status</th>
               <th style={thStyles}>Auto-Publish</th>
@@ -1159,20 +1181,35 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
                     ({slot.stats?.totalPeopleBooked || 0} people)
                   </div>
                 </td>
-                      <td style={tdStyles}>
-                        <div style={{ fontSize: '0.9rem' }}>
-                          <span 
-                            style={{ 
-                              color: slot.stats?.totalCheckedIn > 0 ? '#10B981' : '#6B7280',
-                              cursor: slot.stats?.totalCheckedIn > 0 ? 'pointer' : 'default',
-                              textDecoration: slot.stats?.totalCheckedIn > 0 ? 'underline' : 'none',
-                              fontWeight: 'bold'
-                            }}
-                            onClick={() => slot.stats?.totalCheckedIn > 0 && handleCheckedInClick(slot)}
-                          >
-                            {slot.stats?.totalCheckedIn || 0} checked in
-                          </span>
-                        </div>
+                <td style={tdStyles}>
+                  <div style={{ fontSize: '0.9rem' }}>
+                    <strong style={{ 
+                      color: slot.waitlist?.full ? '#DC2626' : slot.waitlist?.count > 0 ? '#F59E0B' : '#6B7280'
+                    }}>
+                      {slot.waitlist?.count || 0}/{slot.waitlist?.capacity || 0}
+                    </strong>
+                    {slot.waitlist?.full && (
+                      <span style={{ fontSize: '0.75rem', color: '#DC2626', marginLeft: '0.25rem' }}>FULL</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#6B7280' }}>
+                    ({slot.waitlist?.people || 0} people)
+                  </div>
+                </td>
+                <td style={tdStyles}>
+                  <div style={{ fontSize: '0.9rem' }}>
+                    <span 
+                      style={{ 
+                        color: slot.stats?.totalCheckedIn > 0 ? '#10B981' : '#6B7280',
+                        cursor: slot.stats?.totalCheckedIn > 0 ? 'pointer' : 'default',
+                        textDecoration: slot.stats?.totalCheckedIn > 0 ? 'underline' : 'none',
+                        fontWeight: 'bold'
+                      }}
+                      onClick={() => slot.stats?.totalCheckedIn > 0 && handleCheckedInClick(slot)}
+                    >
+                      {slot.stats?.totalCheckedIn || 0} checked in
+                    </span>
+                  </div>
                         <div style={{ fontSize: '0.8rem', color: '#6B7280' }}>
                           ({slot.stats?.totalPeopleCheckedIn || 0} people)
                         </div>
@@ -1184,15 +1221,28 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
                       </td>
                 <td style={tdStyles}>
                   <div>
-                    <span style={{
-                      padding: '0.25rem 0.5rem',
-                      borderRadius: '4px',
-                      fontSize: '0.8rem',
-                      backgroundColor: slot.published ? '#D1FAE5' : '#FEE2E2',
-                      color: slot.published ? '#065F46' : '#DC2626'
-                    }}>
-                      {slot.published ? 'Published' : 'Draft'}
-                    </span>
+                    {slot.archived ? (
+                      <span style={{
+                        padding: '0.25rem 0.5rem',
+                        borderRadius: '4px',
+                        fontSize: '0.8rem',
+                        backgroundColor: slot.archivedBy === 'system' ? '#FEF3C7' : '#FEE2E2',
+                        color: slot.archivedBy === 'system' ? '#92400E' : '#DC2626',
+                        fontWeight: 'bold'
+                      }}>
+                        {slot.archivedBy === 'system' ? '🔄 Auto-Archived' : '📦 Archived'}
+                      </span>
+                    ) : (
+                      <span style={{
+                        padding: '0.25rem 0.5rem',
+                        borderRadius: '4px',
+                        fontSize: '0.8rem',
+                        backgroundColor: slot.published ? '#D1FAE5' : '#FEE2E2',
+                        color: slot.published ? '#065F46' : '#DC2626'
+                      }}>
+                        {slot.published ? 'Published' : 'Draft'}
+                      </span>
+                    )}
                     
                     {/* Auto-archive warning for unpublished slots past their date */}
                     {!slot.published && !slot.archived && (() => {
@@ -1352,7 +1402,15 @@ const TimeslotManagement = ({ timeslots, onRefresh }) => {
             <strong>Showing {filteredTimeslots.length} of {timeslots.length} time slots</strong>
             {(statusFilter !== 'all' || dateFilter || dateRangeFilter !== 'all') && (
               <span> - Filtered by: 
-                {statusFilter !== 'all' && <strong> {statusFilter === 'published' ? 'Published' : statusFilter === 'draft' ? 'Draft' : statusFilter === 'archived' ? 'All Archived' : statusFilter === 'auto-archived' ? 'Auto-Archived' : statusFilter === 'admin-archived' ? 'Admin Archived' : 'Will Auto-Archive'}</strong>}
+                {statusFilter !== 'all' && <strong> {
+                  statusFilter === 'published' ? 'Published' : 
+                  statusFilter === 'draft' ? 'Draft' : 
+                  statusFilter === 'waitlist' ? 'Has Waitlist' :
+                  statusFilter === 'archived' ? 'All Archived' : 
+                  statusFilter === 'auto-archived' ? 'Auto-Archived' : 
+                  statusFilter === 'admin-archived' ? 'Admin Archived' : 
+                  'Will Auto-Archive'
+                }</strong>}
                 {dateFilter && <strong> Date: {(() => {
                   const filterDate = new Date(dateFilter + 'T00:00:00')
                   return filterDate.toLocaleDateString()

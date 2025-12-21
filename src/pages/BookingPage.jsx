@@ -1,6 +1,23 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate, Link, useParams } from 'react-router-dom'
+import {
+  Box,
+  Card,
+  CardContent,
+  TextField,
+  Button,
+  Typography,
+  Alert,
+  CircularProgress,
+  Stack,
+  Paper,
+  FormControlLabel,
+  Checkbox,
+  Grid
+} from '@mui/material'
+import { ChatBubbleOutline, AutoAwesome } from '@mui/icons-material'
 import { useTheme } from '../contexts/ThemeContext'
+import AIRecommendations from '../components/AIRecommendations'
 
 const BookingPage = () => {
   const { theme } = useTheme()
@@ -8,6 +25,8 @@ const BookingPage = () => {
   const { timeslotId } = useParams()
   
   const [timeslot, setTimeslot] = useState(null)
+  const [ragInsights, setRagInsights] = useState([])
+  const [ragLoading, setRagLoading] = useState(false)
   const [formData, setFormData] = useState({
     fullName: '',
     email: '',
@@ -17,13 +36,22 @@ const BookingPage = () => {
   })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [showNaturalLanguage, setShowNaturalLanguage] = useState(false)
+  const [nlMessage, setNlMessage] = useState('')
+  const [nlLoading, setNlLoading] = useState(false)
+  const [nlResults, setNlResults] = useState(null)
 
   useEffect(() => {
-    // Fetch timeslot details if timeslotId is provided
     if (timeslotId) {
       fetchTimeslotDetails()
     }
   }, [timeslotId])
+
+  useEffect(() => {
+    if (timeslot) {
+      fetchRagInsights(timeslot)
+    }
+  }, [timeslot?.id])
 
   const fetchTimeslotDetails = async () => {
     try {
@@ -48,6 +76,85 @@ const BookingPage = () => {
       ...prev,
       [name]: type === 'checkbox' ? checked : value
     }))
+  }
+
+  const handleNaturalLanguageBooking = async () => {
+    if (!nlMessage.trim()) return
+
+    setNlLoading(true)
+    setNlResults(null)
+
+    try {
+      const response = await fetch('/api/booking/natural-language', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: nlMessage,
+          email: formData.email || 'guest@example.com'
+        })
+      })
+
+      const data = await response.json()
+      setNlResults(data)
+
+      if (data.matchingSlots && data.matchingSlots.length > 0 && data.intent.action === 'book') {
+        const firstSlot = data.matchingSlots[0]
+        setTimeslot(firstSlot)
+        setRagInsights(data.ragInsights || [])
+      } else if (data.ragInsights) {
+        setRagInsights(data.ragInsights)
+      }
+    } catch (err) {
+      setNlResults({ error: 'Failed to process. Please try again.' })
+    } finally {
+      setNlLoading(false)
+    }
+  }
+
+  const handleSelectRecommendedSlot = (slot) => {
+    setTimeslot(slot)
+    fetchRagInsights(slot)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const fetchRagInsights = async (slot) => {
+    if (!slot) return
+    try {
+      setRagLoading(true)
+      const slotDate = slot.date instanceof Date ? slot.date : new Date(slot.date)
+      const dateStr = slotDate.toISOString().split('T')[0]
+      const dayOfWeek = slotDate.toLocaleDateString('en-US', { weekday: 'long' })
+      const timeStr = slot.start || ''
+      
+      // Build context-aware query
+      const query = `Information about ${dayOfWeek} ${dateStr} at ${timeStr}. Crowd levels, parking availability, food service lines, special poojas or events on this specific date and time.`
+      
+      // Pass context for intelligent filtering
+      const context = {
+        date: dateStr,
+        time: timeStr,
+        dayOfWeek: dayOfWeek,
+        slotTime: timeStr
+      }
+      
+      const res = await fetch('/api/rag/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, limit: 4, context })
+      })
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: 'Failed to load RAG insights' }))
+        throw new Error(errorData.error || 'Failed to load RAG insights')
+      }
+      const data = await res.json()
+      setRagInsights(data.results || [])
+    } catch (err) {
+      console.error('RAG insights error:', err)
+      // Don't show error to user if RAG is just unavailable - it's optional
+      setRagInsights([])
+    } finally {
+      setRagLoading(false)
+    }
   }
 
   const handleSubmit = async (e) => {
@@ -81,211 +188,257 @@ const BookingPage = () => {
     setLoading(false)
   }
 
-  const formStyles = {
-    maxWidth: '400px',
-    margin: '2rem auto',
-    padding: '2rem',
-    backgroundColor: 'white',
-    borderRadius: '8px',
-    boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
-  }
-
-  const inputStyles = {
-    width: '100%',
-    padding: '0.75rem',
-    margin: '0.5rem 0',
-    border: `2px solid #E5E7EB`,
-    borderRadius: '6px',
-    fontSize: '1rem',
-    boxSizing: 'border-box'
-  }
-
-  const buttonStyles = {
-    width: '100%',
-    backgroundColor: theme.primaryColor,
-    color: 'white',
-    padding: '0.75rem',
-    border: 'none',
-    borderRadius: '6px',
-    fontSize: '1rem',
-    fontWeight: 'bold',
-    cursor: loading ? 'not-allowed' : 'pointer',
-    opacity: loading ? 0.7 : 1
-  }
-
-  const linkStyles = {
-    color: theme.primaryColor,
-    textDecoration: 'none',
-    textAlign: 'center',
-    display: 'block',
-    marginTop: '1rem'
-  }
-
   return (
-    <div style={{ padding: '2rem' }}>
-      <div style={formStyles}>
-        <h2 style={{ 
-          textAlign: 'center', 
-          color: theme.primaryColor,
-          marginBottom: '2rem'
-        }}>
-          Book Your Appointment
-        </h2>
+    <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+      <Grid container spacing={3} sx={{ maxWidth: 1000 }}>
+        <Grid item xs={12} md={8}>
+          <Card sx={{ boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}>
+            <CardContent sx={{ p: 4 }}>
+              <Typography variant="h4" component="h2" sx={{ textAlign: 'center', color: theme.primaryColor, fontWeight: 700, mb: 3 }}>
+                Book Your Appointment
+              </Typography>
 
-        {timeslot && (
-          <div style={{
-            backgroundColor: '#F3F4F6',
-            padding: '1rem',
-            borderRadius: '6px',
-            marginBottom: '1rem'
-          }}>
-            <h3 style={{ color: theme.primaryColor, marginBottom: '0.5rem' }}>
-              Selected Time Slot
-            </h3>
-            <p><strong>Date:</strong> {new Date(timeslot.date).toLocaleDateString()}</p>
-            <p><strong>Time:</strong> {timeslot.start} - {timeslot.end}</p>
-            <p><strong>Available Spots:</strong> {timeslot.remaining} of {timeslot.capacity}</p>
-          </div>
-        )}
+              {timeslot && (
+                <Paper sx={{ p: 2, mb: 3, backgroundColor: '#F3F4F6' }}>
+                  <Typography variant="h6" sx={{ color: theme.primaryColor, mb: 1 }}>
+                    Selected Time Slot
+                  </Typography>
+                  <Typography variant="body1"><strong>Date:</strong> {new Date(timeslot.date).toLocaleDateString()}</Typography>
+                  <Typography variant="body1"><strong>Time:</strong> {timeslot.start} - {timeslot.end}</Typography>
+                  <Typography variant="body1"><strong>Available Spots:</strong> {timeslot.remaining} of {timeslot.capacity}</Typography>
+                  <Paper sx={{ mt: 2, p: 2, backgroundColor: '#fff7ed', border: `1px solid ${theme.accentColor || '#f59e0b'}` }}>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 700, color: theme.accentColor || '#b45309', mb: 1 }}>
+                      RAG Insights for this time
+                    </Typography>
+                    {ragLoading ? (
+                      <Typography variant="body2" sx={{ color: '#6B7280' }}>Loading guidance…</Typography>
+                    ) : ragInsights && ragInsights.length > 0 ? (
+                      <ul style={{ margin: 0, paddingLeft: '1.1rem', color: '#6B7280' }}>
+                        {ragInsights.slice(0, 4).map((insight) => (
+                          <li key={insight.id} style={{ marginBottom: '4px' }}>
+                            {insight.content}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <Typography variant="body2" sx={{ color: '#6B7280' }}>
+                        No additional guidance yet. Ask with natural language to get suggestions.
+                      </Typography>
+                    )}
+                  </Paper>
+                </Paper>
+              )}
 
-        {error && (
-          <div style={{
-            backgroundColor: '#FEE2E2',
-            color: '#DC2626',
-            padding: '0.75rem',
-            borderRadius: '6px',
-            marginBottom: '1rem',
-            textAlign: 'center'
-          }}>
-            {error}
-          </div>
-        )}
+              {error && (
+                <Alert severity="error" sx={{ mb: 2 }}>
+                  {error}
+                </Alert>
+              )}
 
-        <form onSubmit={handleSubmit}>
-          <div>
-            <label style={{ 
-              display: 'block', 
-              marginBottom: '0.5rem',
-              fontWeight: 'bold',
-              color: theme.textColor
-            }}>
-              Full Name *
-            </label>
-            <input
-              type="text"
-              name="fullName"
-              value={formData.fullName}
-              onChange={handleChange}
-              required
-              style={inputStyles}
-              placeholder="Enter your full name"
+              <form onSubmit={handleSubmit}>
+                <Stack spacing={2}>
+                  <TextField
+                    label="Full Name"
+                    name="fullName"
+                    value={formData.fullName}
+                    onChange={handleChange}
+                    required
+                    fullWidth
+                    placeholder="Enter your full name"
+                  />
+
+                  <TextField
+                    label="Email Address"
+                    type="email"
+                    name="email"
+                    value={formData.email}
+                    onChange={handleChange}
+                    required
+                    fullWidth
+                    placeholder="yourname@example.com"
+                  />
+
+                  <TextField
+                    label="Phone Number"
+                    type="tel"
+                    name="phone"
+                    value={formData.phone}
+                    onChange={handleChange}
+                    required
+                    fullWidth
+                    placeholder="555-123-4567"
+                  />
+
+                  <TextField
+                    label="Number of Attendees"
+                    type="number"
+                    name="partySize"
+                    value={formData.partySize}
+                    onChange={handleChange}
+                    required
+                    inputProps={{ min: 1, max: theme.maxAttendees || 5 }}
+                    fullWidth
+                    helperText={`Maximum ${theme.maxAttendees || 5} people per booking`}
+                  />
+
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        name="recurringVisitor"
+                        checked={formData.recurringVisitor}
+                        onChange={handleChange}
+                        sx={{ color: theme.primaryColor }}
+                      />
+                    }
+                    label="I am a recurring visitor (save my information for future bookings)"
+                  />
+
+                  <Button
+                    type="submit"
+                    variant="contained"
+                    fullWidth
+                    disabled={loading}
+                    sx={{
+                      py: 1.5,
+                      backgroundColor: theme.primaryColor,
+                      '&:hover': { backgroundColor: theme.primaryColor, opacity: 0.9 }
+                    }}
+                  >
+                    {loading ? <CircularProgress size={24} color="inherit" /> : 'Book Appointment'}
+                  </Button>
+                </Stack>
+              </form>
+
+              <Box sx={{ textAlign: 'center', mt: 3 }}>
+                <Button
+                  component={Link}
+                  to="/"
+                  sx={{ color: theme.primaryColor, textTransform: 'none' }}
+                >
+                  ← Back to Home
+                </Button>
+              </Box>
+            </CardContent>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} md={4}>
+          {/* Natural Language Booking Section */}
+          <Card sx={{ mb: 2, border: `2px solid ${theme.accentColor || theme.primaryColor}` }}>
+            <CardContent>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <ChatBubbleOutline sx={{ color: theme.primaryColor }} />
+                  <Typography variant="h6" sx={{ color: theme.primaryColor, fontWeight: 600 }}>
+                    Book with Natural Language
+                  </Typography>
+                </Stack>
+                <Button
+                  onClick={() => setShowNaturalLanguage(!showNaturalLanguage)}
+                  size="small"
+                  sx={{ color: theme.primaryColor, textTransform: 'none' }}
+                >
+                  {showNaturalLanguage ? 'Hide' : 'Try it'}
+                </Button>
+              </Stack>
+
+              {showNaturalLanguage && (
+                <Stack spacing={2}>
+                  <TextField
+                    type="text"
+                    value={nlMessage}
+                    onChange={(e) => setNlMessage(e.target.value)}
+                    placeholder='Try: "Book me for next Sunday afternoon for 3 people"'
+                    fullWidth
+                    size="small"
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter') {
+                        handleNaturalLanguageBooking()
+                      }
+                    }}
+                  />
+                  <Button
+                    onClick={handleNaturalLanguageBooking}
+                    disabled={nlLoading || !nlMessage.trim()}
+                    variant="contained"
+                    fullWidth
+                    startIcon={nlLoading ? <CircularProgress size={16} color="inherit" /> : <AutoAwesome />}
+                    sx={{
+                      backgroundColor: theme.primaryColor,
+                      '&:hover': { backgroundColor: theme.primaryColor, opacity: 0.9 }
+                    }}
+                  >
+                    {nlLoading ? 'Processing...' : 'Find Slots'}
+                  </Button>
+
+                  {nlResults && (
+                    <Alert severity={nlResults.error ? 'error' : 'success'}>
+                      {nlResults.error ? (
+                        <Typography variant="body2">{nlResults.error}</Typography>
+                      ) : (
+                        <Box>
+                          <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
+                            {nlResults.message}
+                          </Typography>
+                          {nlResults.ragInsights && nlResults.ragInsights.length > 0 && (
+                            <Box sx={{ mb: 1, backgroundColor: '#fff7ed', border: '1px solid #f59e0b', p: 1.5, borderRadius: 1 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 700, color: '#b45309', mb: 0.5 }}>
+                                Notes from temple guidance (RAG)
+                              </Typography>
+                              <ul style={{ margin: 0, paddingLeft: '1.1rem', color: '#6B7280' }}>
+                                {nlResults.ragInsights.slice(0, 3).map((insight) => (
+                                  <li key={insight.id}>{insight.content}</li>
+                                ))}
+                              </ul>
+                            </Box>
+                          )}
+                          {nlResults.matchingSlots && nlResults.matchingSlots.length > 0 && (
+                            <Stack spacing={1}>
+                              {nlResults.matchingSlots.slice(0, 3).map((slot) => (
+                                <Paper
+                                  key={slot.id}
+                                  onClick={() => handleSelectRecommendedSlot(slot)}
+                                  sx={{
+                                    p: 1.5,
+                                    cursor: 'pointer',
+                                    border: `2px solid ${theme.primaryColor}`,
+                                    '&:hover': {
+                                      transform: 'translateY(-2px)',
+                                      boxShadow: '0 4px 8px rgba(0,0,0,0.1)'
+                                    },
+                                    transition: 'all 0.2s'
+                                  }}
+                                >
+                                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                    {new Date(slot.date).toLocaleDateString()} at {slot.start}
+                                    {slot.end && ` - ${slot.end}`}
+                                  </Typography>
+                                  <Typography variant="caption" sx={{ color: '#6B7280' }}>
+                                    {slot.remaining} spots remaining
+                                  </Typography>
+                                </Paper>
+                              ))}
+                            </Stack>
+                          )}
+                        </Box>
+                      )}
+                    </Alert>
+                  )}
+                </Stack>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* AI Recommendations */}
+          {formData.email && formData.email.includes('@') && (
+            <AIRecommendations
+              email={formData.email}
+              onSelectSlot={handleSelectRecommendedSlot}
             />
-          </div>
-
-          <div>
-            <label style={{ 
-              display: 'block', 
-              marginBottom: '0.5rem',
-              fontWeight: 'bold',
-              color: theme.textColor
-            }}>
-              Email Address *
-            </label>
-            <input
-              type="email"
-              name="email"
-              value={formData.email}
-              onChange={handleChange}
-              required
-              style={inputStyles}
-              placeholder="yourname@example.com"
-            />
-          </div>
-
-          <div>
-            <label style={{ 
-              display: 'block', 
-              marginBottom: '0.5rem',
-              fontWeight: 'bold',
-              color: theme.textColor
-            }}>
-              Phone Number *
-            </label>
-            <input
-              type="tel"
-              name="phone"
-              value={formData.phone}
-              onChange={handleChange}
-              required
-              style={inputStyles}
-              placeholder="555-123-4567"
-            />
-          </div>
-
-          <div>
-            <label style={{ 
-              display: 'block', 
-              marginBottom: '0.5rem',
-              fontWeight: 'bold',
-              color: theme.textColor
-            }}>
-              Number of Attendees *
-            </label>
-            <input
-              type="number"
-              name="partySize"
-              value={formData.partySize}
-              onChange={handleChange}
-              required
-              min="1"
-              max={theme.maxAttendees || 5}
-              style={inputStyles}
-            />
-            <small style={{ color: '#6B7280', fontSize: '0.9rem' }}>
-              Maximum {theme.maxAttendees || 5} people per booking
-            </small>
-          </div>
-
-          <div style={{ marginTop: '1rem' }}>
-            <label style={{ 
-              display: 'flex', 
-              alignItems: 'center',
-              gap: '0.5rem',
-              cursor: 'pointer'
-            }}>
-              <input
-                type="checkbox"
-                name="recurringVisitor"
-                checked={formData.recurringVisitor}
-                onChange={handleChange}
-                style={{
-                  width: '18px',
-                  height: '18px',
-                  accentColor: theme.primaryColor
-                }}
-              />
-              <span style={{ 
-                color: theme.textColor
-              }}>
-                I am a recurring visitor (save my information for future bookings)
-              </span>
-            </label>
-          </div>
-
-          <button 
-            type="submit" 
-            disabled={loading}
-            style={buttonStyles}
-          >
-            {loading ? 'Booking...' : 'Book Appointment'}
-          </button>
-        </form>
-
-        <Link to="/" style={linkStyles}>
-          ← Back to Home
-        </Link>
-      </div>
-    </div>
+          )}
+        </Grid>
+      </Grid>
+    </Box>
   )
 }
 

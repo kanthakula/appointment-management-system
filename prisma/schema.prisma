@@ -5,12 +5,14 @@
 // Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  extensions = [vector(map: "vector")]
 }
 
 model User {
@@ -88,6 +90,7 @@ model Timeslot {
   autoPublished      Boolean   @default(false) // Track if already auto-published
   
   registrations Registration[]
+  waitlistEntries WaitlistEntry[]
 }
 
 model Registration {
@@ -106,6 +109,23 @@ model Registration {
   actualCheckInCount Int? // Actual number of people who checked in
 }
 
+model WaitlistEntry {
+  id          String   @id @default(cuid())
+  timeslot    Timeslot @relation(fields: [timeslotId], references: [id])
+  timeslotId  String
+  fullName    String
+  email       String
+  phone       String
+  partySize   Int      @default(1)
+  position    Int      // Position in waitlist (1 = first, 2 = second, etc.)
+  notified    Boolean  @default(false) // Whether user has been notified of availability
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@index([timeslotId, position])
+  @@index([timeslotId])
+}
+
 model OrganizationConfig {
   id                String   @id @default(cuid())
   organizationName  String   @default("DarshanFlow")
@@ -119,6 +139,7 @@ model OrganizationConfig {
   emailWhitelist    String?
   allowUserRegistration Boolean @default(true)
   maxAttendees      Int      @default(5) // Maximum number of attendees per booking
+  waitlistPercentage Int     @default(10) // Percentage of capacity for waitlist (e.g., 10 = 10%)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 }
@@ -127,9 +148,36 @@ model AuditLog {
   id        String   @id @default(cuid())
   action    String   // "CREATE_ADMIN", "DEACTIVATE_ADMIN", "ACTIVATE_ADMIN", "UPDATE_ADMIN"
   details   String   // JSON string with action details
-  performedBy String   // ID of the admin who performed the action
+  performedBy String?  // ID of the admin who performed the action (null for system actions)
   performedOn String?  // ID of the user who was affected (if applicable)
   createdAt DateTime @default(now())
-  user      User     @relation(fields: [performedBy], references: [id])
+  user      User?    @relation(fields: [performedBy], references: [id])
+}
+
+model RAGDocument {
+  id           String      @id @default(cuid())
+  title        String?
+  filename     String
+  originalName String
+  mimeType     String
+  size         Int
+  status       String      @default("processed") // processing, processed, failed
+  error        String?
+  uploadedBy   String?
+  uploadedAt   DateTime    @default(now())
+  chunks       RAGChunk[]
+}
+
+model RAGChunk {
+  id         String         @id @default(cuid())
+  document   RAGDocument    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+  content    String
+  chunkIndex Int
+  embedding  Unsupported("vector(1536)")
+  metadata   Json?
+  createdAt  DateTime       @default(now())
+
+  @@index([documentId])
 }
 

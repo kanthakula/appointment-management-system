@@ -67,6 +67,41 @@ const profilePicUpload = multer({
   }
 });
 
+// Configure multer for RAG knowledge-base uploads
+const ragStorage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, path.join(__dirname, 'public/uploads/rag/'));
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'rag-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
+
+const ragUpload = multer({
+  storage: ragStorage,
+  fileFilter: function (req, file, cb) {
+    const allowedMimes = [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'text/plain'
+    ];
+    if (allowedMimes.includes(file.mimetype) || file.mimetype.startsWith('text/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported file type. Allowed: PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT'), false);
+    }
+  },
+  limits: {
+    fileSize: parseInt(process.env.RAG_MAX_FILE_BYTES || `${10 * 1024 * 1024}`, 10) // 10MB default
+  }
+});
+
 const app = express();
 
 // Middleware
@@ -78,12 +113,18 @@ app.use(cors({
     // List of allowed origins
     const allowedOrigins = [
       'http://localhost:3000',
-      'http://localhost:3001', 
+      'http://localhost:3001',
+      'http://localhost:3002',
       'https://localhost:3000',
+      'https://localhost:3002',
       'https://192.168.1.102:3000',
+      'https://192.168.1.102:3002',
       'http://192.168.1.102:3000',
+      'http://192.168.1.102:3002',
       'http://127.0.0.1:3000',
-      'https://127.0.0.1:3000'
+      'http://127.0.0.1:3002',
+      'https://127.0.0.1:3000',
+      'https://127.0.0.1:3002'
     ];
     
     if (allowedOrigins.includes(origin)) {
@@ -100,6 +141,12 @@ app.use(cors({
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(cookieParser());
+
+// Ensure RAG upload directory exists
+const ragService = require('./utils/ragService');
+ragService.ensureDirExists(ragService.RAG_UPLOAD_DIR).catch((err) => {
+  console.error('Failed to ensure RAG upload directory', err);
+});
 
 // Direct logout page
 app.get('/logout', (req, res) => {
@@ -341,7 +388,8 @@ app.get('/api/config/theme', async (req, res) => {
           backgroundColor: '#F9FAFB',
           textColor: '#111827',
           timezone: 'America/Chicago',
-          maxAttendees: 5
+          maxAttendees: 5,
+          waitlistPercentage: 10
         }
       });
     }
@@ -354,10 +402,11 @@ app.get('/api/config/theme', async (req, res) => {
 
 app.put('/api/config/theme', authMiddleware, adminOnly, async (req, res) => {
   try {
-    const { organizationName, primaryColor, secondaryColor, accentColor, backgroundColor, textColor, timezone, emailWhitelist, allowUserRegistration, maxAttendees } = req.body;
+    const { organizationName, primaryColor, secondaryColor, accentColor, backgroundColor, textColor, timezone, emailWhitelist, allowUserRegistration, maxAttendees, waitlistPercentage } = req.body;
     
-    // Parse maxAttendees as integer
+    // Parse maxAttendees and waitlistPercentage as integers
     const parsedMaxAttendees = maxAttendees !== undefined ? parseInt(maxAttendees, 10) : undefined;
+    const parsedWaitlistPercentage = waitlistPercentage !== undefined ? parseInt(waitlistPercentage, 10) : undefined;
     
     let config = await prisma.organizationConfig.findFirst();
     if (!config) {
@@ -372,28 +421,40 @@ app.put('/api/config/theme', authMiddleware, adminOnly, async (req, res) => {
           timezone: timezone || 'America/Chicago',
           emailWhitelist: emailWhitelist || null,
           allowUserRegistration: allowUserRegistration !== undefined ? allowUserRegistration : false,
-          maxAttendees: parsedMaxAttendees !== undefined ? parsedMaxAttendees : 5
+          maxAttendees: parsedMaxAttendees !== undefined ? parsedMaxAttendees : 5,
+          waitlistPercentage: parsedWaitlistPercentage !== undefined ? parsedWaitlistPercentage : 10
         }
       });
     } else {
+      // Build update data object, only including fields that are provided
+      const updateData = {};
+      if (organizationName !== undefined) updateData.organizationName = organizationName;
+      if (primaryColor !== undefined) updateData.primaryColor = primaryColor;
+      if (secondaryColor !== undefined) updateData.secondaryColor = secondaryColor;
+      if (accentColor !== undefined) updateData.accentColor = accentColor;
+      if (backgroundColor !== undefined) updateData.backgroundColor = backgroundColor;
+      if (textColor !== undefined) updateData.textColor = textColor;
+      if (timezone !== undefined) updateData.timezone = timezone;
+      if (emailWhitelist !== undefined) updateData.emailWhitelist = emailWhitelist;
+      if (allowUserRegistration !== undefined) updateData.allowUserRegistration = allowUserRegistration;
+      if (parsedMaxAttendees !== undefined) updateData.maxAttendees = parsedMaxAttendees;
+      if (parsedWaitlistPercentage !== undefined) {
+        updateData.waitlistPercentage = parsedWaitlistPercentage;
+        console.log(`Updating waitlistPercentage to: ${parsedWaitlistPercentage}`);
+      }
+      
       config = await prisma.organizationConfig.update({
         where: { id: config.id },
-        data: {
-          organizationName: organizationName !== undefined ? organizationName : config.organizationName,
-          primaryColor: primaryColor !== undefined ? primaryColor : config.primaryColor,
-          secondaryColor: secondaryColor !== undefined ? secondaryColor : config.secondaryColor,
-          accentColor: accentColor !== undefined ? accentColor : config.accentColor,
-          backgroundColor: backgroundColor !== undefined ? backgroundColor : config.backgroundColor,
-          textColor: textColor !== undefined ? textColor : config.textColor,
-          timezone: timezone !== undefined ? timezone : config.timezone,
-          emailWhitelist: emailWhitelist !== undefined ? emailWhitelist : config.emailWhitelist,
-          allowUserRegistration: allowUserRegistration !== undefined ? allowUserRegistration : config.allowUserRegistration,
-          maxAttendees: parsedMaxAttendees !== undefined ? parsedMaxAttendees : config.maxAttendees
-        }
+        data: updateData
       });
+      
+      console.log(`Config updated. waitlistPercentage is now: ${config.waitlistPercentage}`);
     }
     
-    res.json(config);
+    // Fetch updated config to return
+    const updatedConfig = await prisma.organizationConfig.findFirst();
+    console.log(`Returning config with waitlistPercentage: ${updatedConfig?.waitlistPercentage}`);
+    res.json(updatedConfig);
   } catch (error) {
     console.error('Theme update error:', error);
     res.status(500).json({ error: 'Failed to update theme' });
@@ -657,8 +718,36 @@ app.get('/api/timeslots', async (req, res) => {
       }, 
       orderBy: [{ date: 'asc' }, { start: 'asc' }]
     });
-    res.json(slots);
+    
+    // Get config for waitlist percentage
+    const config = await prisma.organizationConfig.findFirst();
+    const waitlistPercentage = config?.waitlistPercentage ?? 10;
+    
+    // Add waitlist information to each slot
+    const slotsWithWaitlist = await Promise.all(slots.map(async (slot) => {
+      // Calculate waitlist capacity
+      const waitlistCapacity = Math.floor((slot.capacity * waitlistPercentage) / 100);
+      // Ensure at least 1 entry if percentage > 0
+      const finalCapacity = waitlistPercentage > 0 && waitlistCapacity === 0 && (slot.capacity * waitlistPercentage / 100) > 0 
+        ? 1 
+        : waitlistCapacity;
+      
+      // Get current waitlist count - use a fresh query to ensure accuracy
+      const waitlistCount = await prisma.waitlistEntry.count({
+        where: { timeslotId: slot.id }
+      });
+      
+      return {
+        ...slot,
+        waitlistCount,
+        waitlistCapacity: finalCapacity,
+        waitlistFull: waitlistCount >= finalCapacity
+      };
+    }));
+    
+    res.json(slotsWithWaitlist);
   } catch (error) {
+    console.error('Timeslots API error:', error);
     res.status(500).json({ error: 'Failed to load timeslots' });
   }
 });
@@ -978,13 +1067,23 @@ app.get('/api/admin/timeslots', authMiddleware, adminOnly, async (req, res) => {
             partySize: true,
             actualCheckInCount: true
           }
+        },
+        waitlistEntries: {
+          select: {
+            id: true,
+            partySize: true
+          }
         }
       },
       orderBy: [{ date: 'asc' }, { start: 'asc' }] 
     });
     
-    // Calculate check-in statistics for each slot
-    const slotsWithStats = slots.map(slot => {
+    // Get config for waitlist percentage
+    const config = await prisma.organizationConfig.findFirst();
+    const waitlistPercentage = config?.waitlistPercentage ?? 10;
+    
+    // Calculate check-in statistics and waitlist info for each slot
+    const slotsWithStats = await Promise.all(slots.map(async (slot) => {
       const totalBookings = slot.registrations.length;
       const totalCheckedIn = slot.registrations.filter(reg => reg.checkedIn).length;
       const totalPeopleBooked = slot.registrations.reduce((sum, reg) => sum + reg.partySize, 0);
@@ -992,16 +1091,33 @@ app.get('/api/admin/timeslots', authMiddleware, adminOnly, async (req, res) => {
         .filter(reg => reg.checkedIn)
         .reduce((sum, reg) => sum + (reg.actualCheckInCount || reg.partySize), 0);
       
+      // Calculate waitlist capacity
+      const waitlistCapacity = Math.floor((slot.capacity * waitlistPercentage) / 100);
+      const finalWaitlistCapacity = waitlistPercentage > 0 && waitlistCapacity === 0 && (slot.capacity * waitlistPercentage / 100) > 0 
+        ? 1 
+        : waitlistCapacity;
+      
+      // Get waitlist count and people
+      const waitlistCount = slot.waitlistEntries?.length || 0;
+      const waitlistPeople = slot.waitlistEntries?.reduce((sum, entry) => sum + entry.partySize, 0) || 0;
+      
       return {
         ...slot,
         stats: {
           totalBookings,
           totalCheckedIn,
           totalPeopleBooked,
-          totalPeopleCheckedIn
+          totalPeopleCheckedIn,
+          checkInRate: totalBookings > 0 ? ((totalCheckedIn / totalBookings) * 100).toFixed(1) : 0
+        },
+        waitlist: {
+          count: waitlistCount,
+          capacity: finalWaitlistCapacity,
+          people: waitlistPeople,
+          full: waitlistCount >= finalWaitlistCapacity
         }
       };
-    });
+    }));
     
     res.json(slotsWithStats);
   } catch (error) {
@@ -1104,11 +1220,18 @@ app.put('/api/admin/timeslots/:id/publish', authMiddleware, adminOnly, async (re
     // Get timeslot details for validation and logging
     const existingTimeslot = await prisma.timeslot.findUnique({
       where: { id: req.params.id },
-      select: { date: true, start: true, end: true }
+      select: { date: true, start: true, end: true, archived: true }
     });
 
     if (!existingTimeslot) {
       return res.status(404).json({ error: 'Timeslot not found' });
+    }
+
+    // Check if slot is archived - archived slots cannot be published
+    if (publish && existingTimeslot.archived) {
+      return res.status(400).json({ 
+        error: 'Cannot publish archived slots. Please restore the slot first.' 
+      });
     }
 
     // If trying to publish, check if the slot date is in the past using timezone-aware comparison
@@ -1120,9 +1243,15 @@ app.put('/api/admin/timeslots/:id/publish', authMiddleware, adminOnly, async (re
       }
     }
     
+    // Update data: if publishing, also unarchive the slot
+    const updateData = { published: publish };
+    if (publish) {
+      updateData.archived = false; // Automatically unarchive when publishing
+    }
+    
     const timeslot = await prisma.timeslot.update({ 
       where: { id: req.params.id }, 
-      data: { published: publish } 
+      data: updateData
     });
     
     // Log the action
@@ -1162,6 +1291,81 @@ app.put('/api/admin/timeslots/:id', authMiddleware, adminOnly, async (req, res) 
     const month = parseInt(dateParts[1]) - 1; // JavaScript months are 0-indexed
     const day = parseInt(dateParts[2]);
     const correctDate = new Date(year, month, day);
+    
+    // Get the existing timeslot to check its status
+    const existingTimeslot = await prisma.timeslot.findUnique({
+      where: { id: req.params.id },
+      include: {
+        registrations: {
+          select: { id: true }
+        },
+        waitlistEntries: {
+          select: { id: true }
+        }
+      }
+    });
+    
+    if (!existingTimeslot) {
+      return res.status(404).json({ error: 'Timeslot not found' });
+    }
+    
+    // Check if this is an archived slot with bookings/waitlist being moved to future date
+    const hasBookings = existingTimeslot.registrations.length > 0;
+    const hasWaitlist = existingTimeslot.waitlistEntries.length > 0;
+    const isArchived = existingTimeslot.archived;
+    const isMovingToFuture = !(await isPastDateInUserTimezone(correctDate, start));
+    const originalDate = new Date(existingTimeslot.date);
+    const isDateChanging = originalDate.toISOString().split('T')[0] !== correctDate.toISOString().split('T')[0];
+    
+    // If archived slot with bookings/waitlist is being moved to future, create a copy instead
+    if (isArchived && (hasBookings || hasWaitlist) && isMovingToFuture && isDateChanging) {
+      // Create a new copy of the slot with the new date
+      const autoPublishData = {};
+      if (autoPublishEnabled) {
+        autoPublishData.autoPublishEnabled = true;
+        autoPublishData.autoPublishType = autoPublishType;
+        if (autoPublishType === 'scheduled' && autoPublishDateTime) {
+          autoPublishData.autoPublishDateTime = new Date(autoPublishDateTime);
+        } else if (autoPublishType === 'hours_before' && autoPublishHoursBefore) {
+          autoPublishData.autoPublishHoursBefore = parseInt(autoPublishHoursBefore);
+        }
+      } else {
+        autoPublishData.autoPublishEnabled = false;
+        autoPublishData.autoPublishType = null;
+        autoPublishData.autoPublishDateTime = null;
+        autoPublishData.autoPublishHoursBefore = null;
+      }
+      
+      const newTimeslot = await prisma.timeslot.create({
+        data: {
+          date: correctDate,
+          start,
+          end: end || '',
+          capacity: cap,
+          remaining: cap, // Reset count for new slot
+          published: publish ? true : false,
+          archived: false, // New slot is not archived
+          archivedBy: null,
+          ...autoPublishData
+        }
+      });
+      
+      // Log the copy action
+      await prisma.auditLog.create({
+        data: {
+          action: 'COPY_TIMESLOT',
+          details: `Created copy of archived timeslot (ID: ${existingTimeslot.id}) to future date: ${correctDate.toISOString().slice(0,10)} ${start}-${end||'N/A'}. Original slot preserved with ${hasBookings ? existingTimeslot.registrations.length + ' bookings' : ''}${hasBookings && hasWaitlist ? ' and ' : ''}${hasWaitlist ? existingTimeslot.waitlistEntries.length + ' waitlist entries' : ''} for reporting.`,
+          performedBy: req.user.id
+        }
+      });
+      
+      return res.json({
+        ...newTimeslot,
+        isCopy: true,
+        originalSlotId: existingTimeslot.id,
+        message: `Slot copied successfully. Original archived slot preserved with ${hasBookings ? existingTimeslot.registrations.length + ' bookings' : ''}${hasBookings && hasWaitlist ? ' and ' : ''}${hasWaitlist ? existingTimeslot.waitlistEntries.length + ' waitlist entries' : ''} for reporting.`
+      });
+    }
     
     // If trying to publish, check if the slot date is in the past using timezone-aware comparison
     if (publish) {
@@ -1301,9 +1505,10 @@ app.post('/api/registrations', async (req, res) => {
     });
 
     // Update timeslot capacity
-    await prisma.timeslot.update({
+    const updatedTimeslot = await prisma.timeslot.update({
       where: { id: timeslotId },
-      data: { remaining: timeslot.remaining - parseInt(partySize) }
+      data: { remaining: timeslot.remaining - parseInt(partySize) },
+      select: { remaining: true }
     });
 
     // If recurring visitor, create/update user record
@@ -1326,9 +1531,318 @@ app.post('/api/registrations', async (req, res) => {
     }
 
     res.status(201).json(registration);
+    
+    // Trigger waitlist promotion check (async, don't wait)
+    promoteFromWaitlist(timeslotId, updatedTimeslot.remaining).catch(err => {
+      console.error('Waitlist promotion error:', err);
+    });
   } catch (error) {
     console.error('Registration error:', error);
     res.status(500).json({ error: 'Failed to create registration' });
+  }
+});
+
+// ============================================
+// WAITLIST MANAGEMENT ENDPOINTS
+// ============================================
+
+// Helper function to calculate waitlist capacity
+async function getWaitlistCapacity(timeslotId) {
+  const timeslot = await prisma.timeslot.findUnique({ where: { id: timeslotId } });
+  if (!timeslot) return 0;
+  
+  const config = await prisma.organizationConfig.findFirst();
+  // Use nullish coalescing to handle null/undefined, default to 10
+  const waitlistPercentage = config?.waitlistPercentage ?? 10;
+  
+  // Calculate waitlist capacity: percentage of total capacity
+  // For small capacities, ensure at least 1 entry if percentage > 0
+  const calculated = (timeslot.capacity * waitlistPercentage) / 100;
+  const capacity = Math.floor(calculated);
+  
+  // If percentage > 0 and capacity is 0 but calculated > 0, allow at least 1
+  if (waitlistPercentage > 0 && capacity === 0 && calculated > 0) {
+    return 1;
+  }
+  
+  return capacity;
+}
+
+// Helper function to promote waitlist entries when slots become available
+async function promoteFromWaitlist(timeslotId, availableSpots) {
+  if (availableSpots <= 0) return { promoted: 0, entries: [] };
+  
+  const config = await prisma.organizationConfig.findFirst();
+  const maxAttendees = config?.maxAttendees || 5;
+  
+  // Get waitlist entries ordered by position (first come, first served)
+  const waitlistEntries = await prisma.waitlistEntry.findMany({
+    where: {
+      timeslotId,
+      notified: false
+    },
+    orderBy: {
+      position: 'asc'
+    }
+  });
+  
+  let spotsUsed = 0;
+  const promotedEntries = [];
+  
+  for (const entry of waitlistEntries) {
+    if (spotsUsed + entry.partySize > availableSpots) break;
+    if (entry.partySize > maxAttendees) continue; // Skip if party size exceeds limit
+    
+    try {
+      // Create registration for this waitlist entry
+      const registration = await prisma.registration.create({
+        data: {
+          fullName: entry.fullName,
+          email: entry.email,
+          phone: entry.phone,
+          partySize: entry.partySize,
+          timeslotId: entry.timeslotId,
+          method: 'waitlist_promoted'
+        }
+      });
+      
+      // Mark waitlist entry as notified and processed
+      await prisma.waitlistEntry.update({
+        where: { id: entry.id },
+        data: { notified: true }
+      });
+      
+      // Delete waitlist entry
+      await prisma.waitlistEntry.delete({
+        where: { id: entry.id }
+      });
+      
+      // Update timeslot remaining
+      const timeslot = await prisma.timeslot.findUnique({ where: { id: timeslotId } });
+      await prisma.timeslot.update({
+        where: { id: timeslotId },
+        data: { remaining: timeslot.remaining - entry.partySize }
+      });
+      
+      spotsUsed += entry.partySize;
+      promotedEntries.push({ ...registration, originalWaitlistEntry: entry });
+      
+      // Send notification email
+      const message = `Great news! A spot has become available for your waitlisted appointment on ${new Date(timeslot.date).toLocaleDateString()} at ${timeslot.start}. Your booking is now confirmed!`;
+      await sendEmail(entry.email, 'Waitlist Promotion - Booking Confirmed', message, `<p>${message}</p>`).catch(() => {});
+      
+    } catch (error) {
+      console.error(`Failed to promote waitlist entry ${entry.id}:`, error);
+      // Continue with next entry even if one fails
+    }
+  }
+  
+  return { promoted: promotedEntries.length, entries: promotedEntries };
+}
+
+// Add to Waitlist
+// POST /api/waitlist/:timeslotId
+app.post('/api/waitlist/:timeslotId', async (req, res) => {
+  try {
+    const { fullName, email, phone, partySize } = req.body;
+    const { timeslotId } = req.params;
+    
+    // Validate required fields
+    if (!fullName || !email || !phone) {
+      return res.status(400).json({ error: 'Full name, email, and phone are required' });
+    }
+    
+    const partySizeNum = parseInt(partySize) || 1;
+    const config = await prisma.organizationConfig.findFirst();
+    const maxAttendees = config?.maxAttendees || 5;
+    
+    if (partySizeNum > maxAttendees) {
+      return res.status(400).json({ error: `Maximum ${maxAttendees} people allowed per waitlist entry` });
+    }
+    
+    // Check if timeslot exists
+    const timeslot = await prisma.timeslot.findUnique({ where: { id: timeslotId } });
+    if (!timeslot) {
+      return res.status(404).json({ error: 'Time slot not found' });
+    }
+    
+    if (!timeslot.published || timeslot.archived) {
+      return res.status(400).json({ error: 'This time slot is not available for waitlist' });
+    }
+    
+    // Check if slot is actually full (remaining should be 0 or less)
+    if (timeslot.remaining > 0) {
+      return res.status(400).json({ 
+        error: 'This slot still has availability. Please book directly instead of waitlist.' 
+      });
+    }
+    
+    // Calculate waitlist capacity
+    const waitlistCapacity = await getWaitlistCapacity(timeslotId);
+    
+    // Get current waitlist count - use a fresh query to ensure accuracy
+    const currentWaitlistCount = await prisma.waitlistEntry.count({
+      where: { timeslotId }
+    });
+    
+    // Get waitlist percentage for error message
+    const waitlistPercentage = config?.waitlistPercentage ?? 10;
+    
+    // Debug logging
+    console.log(`[Waitlist] Slot ${timeslotId.substring(0, 8)}: Current count: ${currentWaitlistCount}, Capacity: ${waitlistCapacity}, Trying to add: ${partySizeNum} people`);
+    
+    // Check if waitlist is full
+    if (currentWaitlistCount >= waitlistCapacity) {
+      return res.status(400).json({ 
+        error: `Waitlist is full. Maximum ${waitlistCapacity} entries allowed (${waitlistPercentage}% of capacity).` 
+      });
+    }
+    
+    // Check if user already exists in waitlist for this slot
+    const existingEntry = await prisma.waitlistEntry.findFirst({
+      where: {
+        timeslotId,
+        email: email
+      }
+    });
+    
+    if (existingEntry) {
+      return res.status(400).json({ 
+        error: 'You are already on the waitlist for this slot.' 
+      });
+    }
+    
+    // Get next position in waitlist
+    const maxPosition = await prisma.waitlistEntry.aggregate({
+      where: { timeslotId },
+      _max: { position: true }
+    });
+    const nextPosition = (maxPosition._max.position || 0) + 1;
+    
+    // Create waitlist entry
+    const waitlistEntry = await prisma.waitlistEntry.create({
+      data: {
+        timeslotId,
+        fullName,
+        email,
+        phone,
+        partySize: partySizeNum,
+        position: nextPosition
+      }
+    });
+    
+    // Get updated count after creation to ensure accuracy
+    // Use a small delay to ensure database transaction is committed
+    await new Promise(resolve => setTimeout(resolve, 100));
+    
+    const updatedWaitlistCount = await prisma.waitlistEntry.count({
+      where: { timeslotId }
+    });
+    
+    console.log(`[Waitlist] After creation: Slot ${timeslotId.substring(0, 8)}, New count: ${updatedWaitlistCount}, Position: ${nextPosition}`);
+    
+    res.status(201).json({
+      ...waitlistEntry,
+      waitlistPosition: nextPosition,
+      totalWaitlistCapacity: waitlistCapacity,
+      currentWaitlistCount: updatedWaitlistCount,
+      message: `You've been added to the waitlist at position ${nextPosition}. We'll notify you if a spot becomes available.`
+    });
+  } catch (error) {
+    console.error('Waitlist error:', error);
+    res.status(500).json({ error: 'Failed to add to waitlist' });
+  }
+});
+
+// Get Waitlist for a Slot (Admin only)
+// GET /api/admin/waitlist/:timeslotId
+app.get('/api/admin/waitlist/:timeslotId', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const { timeslotId } = req.params;
+    
+    const waitlistEntries = await prisma.waitlistEntry.findMany({
+      where: { timeslotId },
+      orderBy: { position: 'asc' }
+    });
+    
+    const timeslot = await prisma.timeslot.findUnique({ where: { id: timeslotId } });
+    const waitlistCapacity = await getWaitlistCapacity(timeslotId);
+    
+    res.json({
+      entries: waitlistEntries,
+      totalCount: waitlistEntries.length,
+      capacity: waitlistCapacity,
+      remaining: waitlistCapacity - waitlistEntries.length,
+      slotCapacity: timeslot?.capacity || 0,
+      slotRemaining: timeslot?.remaining || 0
+    });
+  } catch (error) {
+    console.error('Get waitlist error:', error);
+    res.status(500).json({ error: 'Failed to fetch waitlist' });
+  }
+});
+
+// Get User's Waitlist Status
+// GET /api/waitlist/status?email=user@example.com
+app.get('/api/waitlist/status', async (req, res) => {
+  try {
+    const { email } = req.query;
+    
+    if (!email) {
+      return res.status(400).json({ error: 'Email is required' });
+    }
+    
+    const waitlistEntries = await prisma.waitlistEntry.findMany({
+      where: { email },
+      include: {
+        timeslot: {
+          select: {
+            id: true,
+            date: true,
+            start: true,
+            end: true,
+            capacity: true,
+            remaining: true
+          }
+        }
+      },
+      orderBy: { createdAt: 'desc' }
+    });
+    
+    res.json({
+      entries: waitlistEntries,
+      count: waitlistEntries.length
+    });
+  } catch (error) {
+    console.error('Get waitlist status error:', error);
+    res.status(500).json({ error: 'Failed to fetch waitlist status' });
+  }
+});
+
+// Remove from Waitlist (User)
+// DELETE /api/waitlist/:entryId
+app.delete('/api/waitlist/:entryId', async (req, res) => {
+  try {
+    const { entryId } = req.params;
+    const { email } = req.body;
+    
+    const entry = await prisma.waitlistEntry.findUnique({ where: { id: entryId } });
+    
+    if (!entry) {
+      return res.status(404).json({ error: 'Waitlist entry not found' });
+    }
+    
+    // Verify ownership (optional security check)
+    if (email && entry.email !== email) {
+      return res.status(403).json({ error: 'Unauthorized' });
+    }
+    
+    await prisma.waitlistEntry.delete({ where: { id: entryId } });
+    
+    res.json({ message: 'Removed from waitlist successfully' });
+  } catch (error) {
+    console.error('Remove from waitlist error:', error);
+    res.status(500).json({ error: 'Failed to remove from waitlist' });
   }
 });
 
@@ -1455,11 +1969,12 @@ app.delete('/api/admin/timeslots/:id', authMiddleware, adminOnly, async (req, re
 
 app.get('/api/admin/stats', authMiddleware, adminOnly, async (req, res) => {
   try {
-    const [totalSlots, publishedSlots, totalBookings, totalCheckIns] = await Promise.all([
+    const [totalSlots, publishedSlots, totalBookings, totalCheckIns, totalWaitlistEntries] = await Promise.all([
       prisma.timeslot.count({ where: { archived: false } }), // Only count non-archived slots
       prisma.timeslot.count({ where: { published: true, archived: false } }),
       prisma.registration.count(),
-      prisma.registration.count({ where: { checkedIn: true } })
+      prisma.registration.count({ where: { checkedIn: true } }),
+      prisma.waitlistEntry.count()
     ]);
     
     // Calculate total checked-in capacity (total people who actually checked in)
@@ -1472,14 +1987,26 @@ app.get('/api/admin/stats', authMiddleware, adminOnly, async (req, res) => {
       return sum + (reg.actualCheckInCount || reg.partySize);
     }, 0);
     
+    // Calculate total waitlist capacity and people on waitlist
+    const waitlistEntries = await prisma.waitlistEntry.findMany({
+      select: { partySize: true }
+    });
+    
+    const totalWaitlistPeople = waitlistEntries.reduce((sum, entry) => {
+      return sum + entry.partySize;
+    }, 0);
+    
     res.json({
       totalSlots,
       publishedSlots,
       totalBookings,
       totalCheckIns,
-      totalCheckedInCapacity
+      totalCheckedInCapacity,
+      totalWaitlistEntries,
+      totalWaitlistPeople
     });
   } catch (error) {
+    console.error('Stats API error:', error);
     res.status(500).json({ error: 'Failed to load stats' });
   }
 });
@@ -1974,6 +2501,8 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
   try {
     const { search, searchField, date, status } = req.query;
     
+    console.log('Fetching bookings with filters:', { search, searchField, date, status });
+    
     // Build where clause for filtering
     const whereClause = {};
     
@@ -2020,24 +2549,59 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
     }
     
     // Date filter (timezone-safe)
-    if (date) {
-      // Parse the date string to avoid timezone issues
-      const dateParts = date.split('-');
-      const year = parseInt(dateParts[0]);
-      const month = parseInt(dateParts[1]) - 1; // JavaScript months are 0-indexed
-      const day = parseInt(dateParts[2]);
-      const filterDate = new Date(year, month, day);
-      
-      // Create date range for the entire day
-      const startOfDay = new Date(year, month, day, 0, 0, 0, 0);
-      const endOfDay = new Date(year, month, day, 23, 59, 59, 999);
-      
-      whereClause.timeslot = {
-        date: {
-          gte: startOfDay,
-          lte: endOfDay
+    if (date && date.trim()) {
+      try {
+        let year, month, day;
+        
+        // Handle different date formats: yyyy-mm-dd or mm/dd/yyyy
+        if (date.includes('-')) {
+          // Format: yyyy-mm-dd
+          const dateParts = date.split('-');
+          if (dateParts.length === 3) {
+            year = parseInt(dateParts[0]);
+            month = parseInt(dateParts[1]) - 1; // JavaScript months are 0-indexed
+            day = parseInt(dateParts[2]);
+          } else {
+            throw new Error('Invalid date format');
+          }
+        } else if (date.includes('/')) {
+          // Format: mm/dd/yyyy
+          const dateParts = date.split('/');
+          if (dateParts.length === 3) {
+            month = parseInt(dateParts[0]) - 1; // JavaScript months are 0-indexed
+            day = parseInt(dateParts[1]);
+            year = parseInt(dateParts[2]);
+          } else {
+            throw new Error('Invalid date format');
+          }
+        } else {
+          throw new Error('Invalid date format');
         }
-      };
+        
+        // Validate parsed values
+        if (isNaN(year) || isNaN(month) || isNaN(day)) {
+          throw new Error('Invalid date values');
+        }
+        
+        // Create date range for the entire day
+        const startOfDay = new Date(year, month, day, 0, 0, 0, 0);
+        const endOfDay = new Date(year, month, day, 23, 59, 59, 999);
+        
+        // Ensure dates are valid
+        if (isNaN(startOfDay.getTime()) || isNaN(endOfDay.getTime())) {
+          throw new Error('Invalid date range');
+        }
+        
+        whereClause.timeslot = {
+          date: {
+            gte: startOfDay,
+            lte: endOfDay
+          }
+        };
+      } catch (dateError) {
+        console.error('Error parsing date filter:', dateError);
+        // Continue without date filter if parsing fails
+      }
     }
     
     // Status filter (checked-in status)
@@ -2048,6 +2612,15 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
         whereClause.checkedIn = false;
       }
     }
+    
+    // Convert Date objects to ISO strings for logging
+    const logWhereClause = JSON.parse(JSON.stringify(whereClause, (key, value) => {
+      if (value instanceof Date) {
+        return value.toISOString();
+      }
+      return value;
+    }));
+    console.log('Prisma where clause:', JSON.stringify(logWhereClause, null, 2));
     
     const bookings = await prisma.registration.findMany({
       where: whereClause,
@@ -2064,10 +2637,12 @@ app.get('/api/admin/bookings', authMiddleware, adminOnly, async (req, res) => {
       orderBy: { createdAt: 'desc' }
     });
     
+    console.log(`Successfully fetched ${bookings.length} bookings`);
     res.json(bookings);
   } catch (error) {
     console.error('Error fetching bookings:', error);
-    res.status(500).json({ error: 'Failed to load bookings' });
+    console.error('Error stack:', error.stack);
+    res.status(500).json({ error: 'Failed to load bookings: ' + (error.message || 'Unknown error') });
   }
 });
 
@@ -2324,21 +2899,15 @@ const autoPublishCron = new cron.CronJob('*/5 * * * *', async () => {
           }
         });
         
-        // Log the auto-publishing action (find a system user or skip if none exists)
+        // Log the auto-publishing action as system action (no user)
         try {
-          const systemUser = await prisma.user.findFirst({
-            where: { role: 'super_admin' }
+          await prisma.auditLog.create({
+            data: {
+              action: 'AUTO_PUBLISH_TIMESLOT',
+              details: `Auto-published timeslot: ${slot.date.toISOString().slice(0,10)} ${slot.start}-${slot.end||'N/A'} (${slot.autoPublishType === 'scheduled' ? 'Scheduled' : `${slot.autoPublishHoursBefore}h before`})`,
+              performedBy: null // System action - no user
+            }
           });
-          
-          if (systemUser) {
-            await prisma.auditLog.create({
-              data: {
-                action: 'AUTO_PUBLISH_TIMESLOT',
-                details: `Auto-published timeslot: ${slot.date.toISOString().slice(0,10)} ${slot.start}-${slot.end||'N/A'} (${slot.autoPublishType === 'scheduled' ? 'Scheduled' : `${slot.autoPublishHoursBefore}h before`})`,
-                performedBy: systemUser.id
-              }
-            });
-          }
         } catch (logError) {
           console.error('Error logging auto-publish action:', logError);
         }
@@ -2352,8 +2921,8 @@ const autoPublishCron = new cron.CronJob('*/5 * * * *', async () => {
 });
 autoPublishCron.start();
 
-// Auto-archiving cron job - runs every hour to archive slots past their date
-const autoArchiveCron = new cron.CronJob('0 * * * *', async () => {
+// Auto-archiving cron job - runs every 10 minutes to archive slots past their date
+const autoArchiveCron = new cron.CronJob('*/10 * * * *', async () => {
   console.log('Auto-archive job running');
   
   try {
@@ -2391,21 +2960,15 @@ const autoArchiveCron = new cron.CronJob('0 * * * *', async () => {
         }
       });
       
-      // Log the auto-archiving action (find a system user or skip if none exists)
+      // Log the auto-archiving action as system action (no user)
       try {
-        const systemUser = await prisma.user.findFirst({
-          where: { role: 'super_admin' }
+        await prisma.auditLog.create({
+          data: {
+            action: 'AUTO_ARCHIVE_TIMESLOT',
+            details: `Auto-archived timeslot: ${slot.date.toISOString().slice(0,10)} ${slot.start}-${slot.end||'N/A'} (Past date, was ${slot.published ? 'published' : 'unpublished'})`,
+            performedBy: null // System action - no user
+          }
         });
-        
-        if (systemUser) {
-          await prisma.auditLog.create({
-            data: {
-              action: 'AUTO_ARCHIVE_TIMESLOT',
-              details: `Auto-archived timeslot: ${slot.date.toISOString().slice(0,10)} ${slot.start}-${slot.end||'N/A'} (Past date, was ${slot.published ? 'published' : 'unpublished'})`,
-              performedBy: systemUser.id
-            }
-          });
-        }
       } catch (logError) {
         console.error('Error logging auto-archive action:', logError);
       }
@@ -2587,6 +3150,682 @@ app.post('/api/admin/trigger-auto-archive', authMiddleware, adminOrSuperAdminOnl
   } catch (error) {
     console.error('Error in manual auto-archive:', error);
     res.status(500).json({ error: 'Failed to trigger auto-archive' });
+  }
+});
+
+// ============================================
+// AI-POWERED ENDPOINTS
+// ============================================
+
+const aiService = require('./utils/aiService');
+
+// ============================================
+// RAG / KNOWLEDGE BASE ENDPOINTS
+// ============================================
+
+app.post('/api/admin/rag/upload', authMiddleware, adminOnly, ragUpload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No file uploaded' });
+    }
+    const result = await ragService.ingestDocument(req.file, { uploadedBy: req.user?.id });
+    res.json({ success: true, documentId: result.id, chunks: result.chunks });
+  } catch (error) {
+    console.error('RAG upload error:', error);
+    res.status(500).json({ error: error.message || 'Failed to process document' });
+  }
+});
+
+app.get('/api/admin/rag/documents', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const docs = await ragService.listDocuments();
+    res.json({ documents: docs });
+  } catch (error) {
+    console.error('RAG list error:', error);
+    res.status(500).json({ error: 'Failed to fetch documents' });
+  }
+});
+
+app.delete('/api/admin/rag/documents/:id', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    await ragService.deleteDocument(req.params.id);
+    res.json({ success: true });
+  } catch (error) {
+    console.error('RAG delete error:', error);
+    res.status(500).json({ error: 'Failed to delete document' });
+  }
+});
+
+app.post('/api/admin/rag/documents/:id/reprocess', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const result = await ragService.reprocessDocument(req.params.id);
+    res.json({ success: true, documentId: result.id, chunks: result.chunks });
+  } catch (error) {
+    console.error('RAG reprocess error:', error);
+    res.status(500).json({ error: error.message || 'Failed to reprocess document' });
+  }
+});
+
+app.post('/api/rag/query', async (req, res) => {
+  try {
+    const { query, limit, context } = req.body || {};
+    if (!query || !query.trim()) {
+      return res.status(400).json({ error: 'Query is required' });
+    }
+    const results = await ragService.queryRAG({ 
+      query, 
+      limit: limit || 5,
+      context: context || {}
+    });
+    res.json({ results });
+  } catch (error) {
+    console.error('RAG query error:', error);
+    res.status(500).json({ error: 'Failed to fetch RAG insights' });
+  }
+});
+
+// Smart Slot Recommendations
+// GET /api/slots/recommendations?email=user@example.com
+app.get('/api/slots/recommendations', async (req, res) => {
+  try {
+    const { email } = req.query;
+    if (!email) {
+      return res.status(400).json({ error: 'Email is required' });
+    }
+
+    // Get available slots
+    const availableSlots = await prisma.timeslot.findMany({
+      where: {
+        published: true,
+        archived: false,
+        date: { gte: new Date() },
+        remaining: { gt: 0 }
+      },
+      orderBy: { date: 'asc' },
+      take: 20
+    });
+
+    if (availableSlots.length === 0) {
+      return res.json({ recommendations: [], message: 'No available slots found' });
+    }
+
+    // Get user's booking history
+    const history = await prisma.registration.findMany({
+      where: { email: email },
+      include: { timeslot: true },
+      orderBy: { createdAt: 'desc' },
+      take: 10
+    });
+
+    // Prepare history summary for AI
+    const historySummary = history.length > 0
+      ? history.map(h => ({
+          date: h.timeslot.date.toISOString().split('T')[0],
+          time: h.timeslot.start,
+          partySize: h.partySize,
+          checkedIn: h.checkedIn
+        }))
+      : [];
+
+    // Prepare available slots for AI
+    const slotsInfo = availableSlots.map(s => ({
+      id: s.id,
+      date: s.date.toISOString().split('T')[0],
+      time: s.start,
+      endTime: s.end || s.start,
+      remaining: s.remaining,
+      capacity: s.capacity
+    }));
+
+    // Generate AI recommendations
+    const prompt = `You are a helpful assistant for an appointment booking system.
+
+Based on this user's booking history, suggest the 3 BEST time slots from the available slots.
+
+User's previous bookings (${historySummary.length} total):
+${historySummary.length > 0 
+  ? historySummary.map(h => `- ${h.date} at ${h.time} (party size: ${h.partySize}, checked in: ${h.checkedIn ? 'yes' : 'no'})`).join('\n')
+  : 'No previous bookings - this is a new user'
+}
+
+Available slots (${slotsInfo.length} total):
+${slotsInfo.map(s => `- ID: ${s.id}, Date: ${s.date}, Time: ${s.time}${s.endTime ? `-${s.endTime}` : ''}, Remaining: ${s.remaining}/${s.capacity}`).join('\n')}
+
+Consider:
+- User's preferred times (if history exists)
+- Convenience (weekends vs weekdays)
+- Availability (prefer slots with more remaining capacity)
+- Similar patterns from their history
+
+Respond in JSON format:
+{
+  "recommendations": [
+    {
+      "slotId": "slot-id-here",
+      "reason": "Brief explanation why this slot is recommended (1-2 sentences)"
+    }
+  ],
+  "summary": "Brief overall summary of the recommendations"
+}`;
+
+    const aiResponse = await aiService.generateJSON(prompt, { model: 'gpt-4o-mini' });
+
+    // Map AI recommendations to actual slots
+    const recommendations = (aiResponse.recommendations || [])
+      .map(rec => {
+        const slot = availableSlots.find(s => s.id === rec.slotId);
+        return slot
+          ? {
+              ...slot,
+              recommendationReason: rec.reason || 'Recommended based on your preferences',
+              aiSummary: aiResponse.summary
+            }
+          : null;
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+
+    // Fallback: if AI didn't return good recommendations, return top 3 slots
+    if (recommendations.length === 0) {
+      const fallback = availableSlots.slice(0, 3).map(s => ({
+        ...s,
+        recommendationReason: 'Recommended slot based on availability',
+        aiSummary: 'Showing available slots'
+      }));
+      return res.json({
+        recommendations: fallback,
+        fallback: true,
+        message: 'AI recommendations unavailable, showing top available slots'
+      });
+    }
+
+    res.json({
+      recommendations,
+      summary: aiResponse.summary,
+      historyCount: history.length
+    });
+  } catch (error) {
+    console.error('AI recommendation error:', error);
+    // Graceful fallback
+    try {
+      const fallback = await prisma.timeslot.findMany({
+        where: {
+          published: true,
+          archived: false,
+          date: { gte: new Date() },
+          remaining: { gt: 0 }
+        },
+        orderBy: { date: 'asc' },
+        take: 3
+      });
+      res.json({
+        recommendations: fallback.map(s => ({
+          ...s,
+          recommendationReason: 'Available slot',
+          fallback: true
+        })),
+        fallback: true,
+        error: 'AI service temporarily unavailable'
+      });
+    } catch (fallbackError) {
+      res.status(500).json({ error: 'Failed to fetch recommendations' });
+    }
+  }
+});
+
+// Natural Language Booking
+// POST /api/booking/natural-language
+app.post('/api/booking/natural-language', async (req, res) => {
+  try {
+    const { message, email } = req.body;
+
+    if (!message) {
+      return res.status(400).json({ error: 'Message is required' });
+    }
+
+    // Parse intent using AI
+    const today = new Date();
+    const todayStr = today.toISOString().split('T')[0];
+    const currentYear = today.getFullYear();
+    const currentMonth = today.getMonth() + 1; // 1-12
+
+    const prompt = `You are a booking intent parser. Analyze this user message: "${message}"
+
+Today's date: ${todayStr} (${today.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })})
+Today is: ${today.toLocaleDateString('en-US', { weekday: 'long' })}
+Current year: ${currentYear}, Current month: ${currentMonth}
+
+FIRST: Determine if this is a BOOKING query or an INFORMATIONAL query.
+
+INFORMATIONAL queries are questions about:
+- General topics (e.g., "data cleaning", "what is", "tell me about", "explain")
+- Temple information, events, procedures
+- Non-booking related questions
+- If the message does NOT mention booking, slots, appointments, dates, times, or scheduling → it's INFORMATIONAL
+
+BOOKING queries mention:
+- Booking, slots, appointments, scheduling
+- Dates, times, days of week
+- "Book me", "find slots", "appointments", "schedule"
+
+Return JSON with:
+- action: 
+  * "info" - if this is an informational query (NOT about booking)
+  * "book" - if user wants to book a slot
+  * "cancel" - if user wants to cancel
+  * "find" - if user wants to find/search slots
+  * "modify" - if user wants to modify booking
+  * "check" - if user wants to check status
+
+- date: (only for booking queries)
+  * If user mentions ONLY a day name (Saturday, Sunday, etc.) → return lowercase day name: "saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday"
+  * If user mentions a specific date like "November 3rd" → return YYYY-MM-DD format: "${currentYear}-11-03"
+  * If user says "tomorrow" → calculate tomorrow's date: YYYY-MM-DD
+  * If user says "next [day]" → calculate next occurrence of that day: YYYY-MM-DD
+  * If user says "this [day]" → calculate this week's occurrence: YYYY-MM-DD
+  * For "info" action, set date to null
+
+- time: (only for booking queries)
+  * "morning" | "afternoon" | "evening" | specific time like "14:00" | null
+  * For "info" action, set time to null
+
+- partySize: number if mentioned, otherwise null
+- urgency: "high" | "medium" | "low"
+
+EXAMPLES:
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "data cleaning"
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "what is data cleaning"
+{"action": "info", "date": null, "time": null, "partySize": null, "urgency": "low"}  // for "tell me about temple events"
+{"action": "find", "date": "saturday", "time": null, "partySize": null, "urgency": "medium"}  // for "best slots on Saturday"
+{"action": "find", "date": "saturday", "time": null, "partySize": null, "urgency": "medium"}  // for "slots on saturday"
+{"action": "book", "date": "2025-12-22", "time": "afternoon", "partySize": 3, "urgency": "medium"}  // for "next Sunday afternoon for 3 people"
+{"action": "find", "date": "${currentYear}-11-03", "time": null, "partySize": null, "urgency": "medium"}  // for "November 3rd"
+
+CRITICAL: 
+- If the message is about general information (like "data cleaning", "what is", "explain"), set action to "info"
+- For "best slots on Saturday", the date field MUST be "saturday" (lowercase day name)
+
+Respond ONLY with valid JSON, no other text.`;
+
+    const intent = await aiService.generateJSON(prompt, { 
+      model: 'gpt-4o-mini',
+      temperature: 0.1  // Lower temperature for more consistent parsing
+    });
+    
+    // Debug logging to see what AI parsed
+    console.log('=== Natural Language Parsing ===');
+    console.log('User message:', message);
+    console.log('Parsed intent:', JSON.stringify(intent, null, 2));
+    console.log('================================');
+
+    // Handle informational queries - query RAG directly
+    if (intent.action === 'info') {
+      try {
+        // Query RAG for informational content
+        const ragResults = await ragService.queryRAG({ 
+          query: message,
+          limit: 5,
+          context: {} // No specific date/time context for info queries
+        });
+
+        // Use LLM to synthesize and format the RAG results
+        let formattedResponse = '';
+        if (ragResults && ragResults.length > 0) {
+          const ragContent = ragResults.map((r, idx) => `${idx + 1}. ${r.content}`).join('\n\n');
+          
+          const synthesisPrompt = `The user asked: "${message}"
+
+Here is relevant information from the knowledge base:
+${ragContent}
+
+Synthesize this information into a clear, helpful response. If the information is relevant to the user's question, present it in a well-formatted way. If not relevant, say "I couldn't find specific information about this topic in the knowledge base."
+
+Response:`;
+
+          formattedResponse = await aiService.generate(synthesisPrompt, {
+            model: 'gpt-4o-mini',
+            temperature: 0.3,
+            max_tokens: 500
+          });
+        } else {
+          formattedResponse = "I couldn't find specific information about this topic in the knowledge base. Please try asking about temple timings, events, crowd levels, parking, or special poojas.";
+        }
+
+        return res.json({
+          intent,
+          isInformational: true,
+          ragInsights: ragResults || [],
+          response: formattedResponse,
+          message: formattedResponse
+        });
+      } catch (ragErr) {
+        console.error('RAG query error for informational query:', ragErr);
+        return res.json({
+          intent,
+          isInformational: true,
+          ragInsights: [],
+          response: "I couldn't retrieve information from the knowledge base. Please try asking about temple timings, events, or special poojas.",
+          message: "I couldn't retrieve information from the knowledge base. Please try asking about temple timings, events, or special poojas."
+        });
+      }
+    }
+
+    // Handle different actions
+    if (intent.action === 'cancel' && email) {
+      // Find user's upcoming bookings
+      const allBookings = await prisma.registration.findMany({
+        where: {
+          email: email,
+          checkedIn: false
+        },
+        include: {
+          timeslot: true
+        },
+        orderBy: { createdAt: 'desc' }
+      });
+
+      // Filter for future bookings
+      const bookings = allBookings.filter(b => {
+        const slotDate = new Date(b.timeslot.date);
+        const slotDateTime = new Date(`${slotDate.toISOString().split('T')[0]}T${b.timeslot.start}`);
+        return slotDateTime >= new Date();
+      });
+
+      return res.json({
+        intent,
+        message: bookings.length > 0 
+          ? `Found ${bookings.length} upcoming booking(s)`
+          : 'No upcoming bookings found for cancellation',
+        bookings: bookings.map(b => ({
+          id: b.id,
+          date: b.timeslot.date.toISOString().split('T')[0],
+          time: b.timeslot.start,
+          partySize: b.partySize
+        }))
+      });
+    }
+
+    if (intent.action === 'find' || intent.action === 'book') {
+      // Build date filter
+      let dateFilter = {};
+      const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      
+      if (intent.date) {
+        // Check if intent.date is a day name (e.g., "saturday", "monday")
+        const dayNameLower = intent.date.toLowerCase();
+        if (dayNames.includes(dayNameLower)) {
+          // Filter by day of week - get all future slots matching this day
+          // We'll filter in JavaScript after fetching, or use a more complex query
+          dateFilter = { date: { gte: new Date() } };
+          // Store day of week for post-filtering
+          intent.dayOfWeek = dayNameLower;
+        } else if (intent.date.match(/^\d{4}-\d{2}-\d{2}$/)) {
+          // Parse the date string (YYYY-MM-DD format)
+          const [year, month, day] = intent.date.split('-').map(Number);
+          const startOfDay = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+          const endOfDay = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+          
+          dateFilter = {
+            date: {
+              gte: startOfDay,
+              lte: endOfDay
+            }
+          };
+        } else {
+          // Invalid date format, default to future dates
+          dateFilter = { date: { gte: new Date() } };
+        }
+      } else {
+        dateFilter = { date: { gte: new Date() } };
+      }
+
+      // Build time filter
+      let timeFilter = {};
+      if (intent.time) {
+        if (intent.time === 'morning') {
+          timeFilter = { start: { lte: '12:00' } };
+        } else if (intent.time === 'afternoon') {
+          timeFilter = { start: { gte: '12:00', lte: '17:00' } };
+        } else if (intent.time === 'evening') {
+          timeFilter = { start: { gte: '17:00' } };
+        } else if (intent.time.match(/^\d{2}:\d{2}$/)) {
+          // Specific time like "14:00"
+          timeFilter = { start: intent.time };
+        }
+      }
+
+      // Find matching slots
+      let matchingSlots = await prisma.timeslot.findMany({
+        where: {
+          published: true,
+          archived: false,
+          remaining: { gt: 0 },
+          ...dateFilter,
+          ...timeFilter
+        },
+        orderBy: { date: 'asc' },
+        take: 50 // Get more slots if filtering by day of week
+      });
+
+      // If filtering by day of week, filter the results
+      if (intent.dayOfWeek) {
+        const targetDayIndex = dayNames.indexOf(intent.dayOfWeek);
+        matchingSlots = matchingSlots.filter(slot => {
+          const slotDate = slot.date instanceof Date ? slot.date : new Date(slot.date);
+          const slotDayIndex = slotDate.getDay(); // 0 = Sunday, 6 = Saturday
+          return slotDayIndex === targetDayIndex;
+        }).slice(0, 10); // Limit to top 10 after filtering
+      }
+
+      // Retrieve contextual RAG insights for the request
+      let ragInsights = [];
+      try {
+        const primarySlot = matchingSlots[0];
+        
+        // Build context-aware RAG query based on user's actual request
+        let queryForRAG = '';
+        let ragContext = {};
+        
+        if (primarySlot) {
+          const slotDate = primarySlot.date instanceof Date 
+            ? primarySlot.date 
+            : new Date(primarySlot.date);
+          const dateStr = slotDate.toISOString().split('T')[0];
+          const dayOfWeek = slotDate.toLocaleDateString('en-US', { weekday: 'long' });
+          const timeStr = primarySlot.start || '';
+          
+          // Build specific query based on actual slot
+          queryForRAG = `Information about ${dayOfWeek} ${dateStr} at ${timeStr}. Crowd levels, parking availability, food service lines, special poojas or events on this specific date and time.`;
+          
+          ragContext = {
+            date: dateStr,
+            time: timeStr,
+            dayOfWeek: dayOfWeek,
+            slotTime: timeStr
+          };
+        } else if (intent.date || intent.time) {
+          // Build query from intent if no slots found yet
+          let dayOfWeek = null;
+          if (intent.dayOfWeek) {
+            // Use the day of week directly if it was specified
+            dayOfWeek = intent.dayOfWeek.charAt(0).toUpperCase() + intent.dayOfWeek.slice(1);
+          } else if (intent.date && intent.date.match(/^\d{4}-\d{2}-\d{2}$/)) {
+            // Parse date to get day of week
+            dayOfWeek = new Date(intent.date).toLocaleDateString('en-US', { weekday: 'long' });
+          }
+          
+          queryForRAG = `Visitor guidance for ${intent.dayOfWeek ? intent.dayOfWeek : (intent.date || 'upcoming date')} ${intent.time ? `around ${intent.time}` : ''}. Crowd levels, parking, food lines, special poojas or events.`;
+          
+          ragContext = {
+            date: intent.date && intent.date.match(/^\d{4}-\d{2}-\d{2}$/) ? intent.date : null,
+            time: intent.time,
+            dayOfWeek: dayOfWeek
+          };
+        } else {
+          // Generic query if no specific context
+          queryForRAG = `General visitor guidance: crowd levels, parking, food service, special poojas or events.`;
+        }
+        
+        ragInsights = await ragService.queryRAG({ 
+          query: queryForRAG, 
+          limit: 4,
+          context: ragContext
+        });
+      } catch (ragErr) {
+        console.error('RAG enrichment for natural language booking failed:', ragErr.message);
+        ragInsights = [];
+      }
+
+      // Generate friendly response using ACTUAL slot dates, not intent date
+      let responseMessage = `Found ${matchingSlots.length} available slot(s)`;
+      
+      if (matchingSlots.length > 0) {
+        // Get unique dates from actual slots - handle date objects correctly
+        const uniqueDates = [...new Set(matchingSlots.map(slot => {
+          // Handle both Date objects and date strings
+          let slotDate;
+          if (slot.date instanceof Date) {
+            slotDate = slot.date;
+          } else {
+            slotDate = new Date(slot.date);
+          }
+          // Get date only (ignore time) to avoid timezone issues
+          const year = slotDate.getFullYear();
+          const month = slotDate.getMonth();
+          const day = slotDate.getDate();
+          return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        }))];
+        
+        if (uniqueDates.length === 1) {
+          // Single date - show specific date using the actual date values
+          const [year, month, day] = uniqueDates[0].split('-').map(Number);
+          const dateObj = new Date(year, month - 1, day); // Use local time to avoid timezone issues
+          const dateStr = dateObj.toLocaleDateString('en-US', {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric'
+          });
+          responseMessage += ` for ${dateStr}`;
+        } else if (uniqueDates.length > 1) {
+          // Multiple dates - show date range
+          const firstDate = new Date(uniqueDates[0]).toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric'
+          });
+          const lastDate = new Date(uniqueDates[uniqueDates.length - 1]).toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric'
+          });
+          responseMessage += ` from ${firstDate} to ${lastDate}`;
+        }
+      } else if (intent.date) {
+        // Fallback to intent date if no slots found
+        const dateStr = new Date(intent.date).toLocaleDateString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric'
+        });
+        responseMessage += ` for ${dateStr}`;
+      }
+      
+      if (intent.time && matchingSlots.length > 0) {
+        responseMessage += ` in the ${intent.time}`;
+      }
+
+      return res.json({
+        intent,
+        matchingSlots,
+        message: responseMessage,
+        canBook: matchingSlots.length > 0,
+        ragInsights
+      });
+    }
+
+    res.json({
+      intent,
+      message: 'I understood your request. How can I help you?',
+      supportedActions: ['book', 'cancel', 'find', 'modify', 'check']
+    });
+  } catch (error) {
+    console.error('Natural language booking error:', error);
+    res.status(500).json({
+      error: 'Failed to process your request. Please try rephrasing or use the standard booking form.',
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
+  }
+});
+
+// AI-Powered Email Generation
+// POST /api/ai/generate-email
+app.post('/api/ai/generate-email', async (req, res) => {
+  try {
+    const { type, bookingData } = req.body;
+
+    if (!type || !bookingData) {
+      return res.status(400).json({ error: 'Type and bookingData are required' });
+    }
+
+    const templates = {
+      confirmation: `Write a warm, welcoming confirmation email for ${bookingData.name || 'valued visitor'} 
+        who has booked an appointment on ${bookingData.date || 'the selected date'} at ${bookingData.time || 'the selected time'}. 
+        Include details about:
+        - Appointment date and time
+        - Party size: ${bookingData.partySize || 1} ${bookingData.partySize === 1 ? 'person' : 'people'}
+        - QR code for check-in (mention it will be sent separately or shown on confirmation page)
+        - Any special instructions or reminders
+        - Contact information for changes
+        
+        Keep it friendly, professional, and concise (2-3 short paragraphs).`,
+      
+      reminder: `Write a friendly reminder email for ${bookingData.name || 'valued visitor'} 
+        reminding them about their upcoming appointment on ${bookingData.date || 'the date'} at ${bookingData.time || 'the time'}.
+        Party size: ${bookingData.partySize || 1}
+        Send this 24 hours before the appointment.
+        Keep it brief and helpful (1-2 paragraphs).`,
+      
+      cancellation: `Write a professional cancellation confirmation email for ${bookingData.name || 'valued visitor'}
+        confirming that their appointment for ${bookingData.date || 'the date'} at ${bookingData.time || 'the time'} has been cancelled.
+        Include information about rebooking if they wish.
+        Keep it brief and courteous (1-2 paragraphs).`,
+      
+      waitlist: `Write a friendly waitlist notification email for ${bookingData.name || 'valued visitor'}
+        letting them know that a slot has become available for ${bookingData.date || 'the date'} at ${bookingData.time || 'the time'}.
+        Encourage them to book quickly as availability is limited.
+        Keep it urgent but friendly (1-2 paragraphs).`
+    };
+
+    const prompt = templates[type] || templates.confirmation;
+    const fullPrompt = `${prompt}\n\nBooking details: ${JSON.stringify(bookingData, null, 2)}`;
+
+    const emailContent = await aiService.generate(fullPrompt, {
+      model: 'gpt-4o-mini',
+      temperature: 0.8,
+      max_tokens: 500
+    });
+
+    res.json({
+      emailContent,
+      type,
+      generatedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('AI email generation error:', error);
+    res.status(500).json({ error: 'Failed to generate email content' });
+  }
+});
+
+// AI Usage Stats (for admin)
+// GET /api/ai/stats
+app.get('/api/ai/stats', adminOnly, async (req, res) => {
+  try {
+    const stats = aiService.getUsageStats();
+    res.json(stats);
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to fetch AI stats' });
   }
 });
 
